@@ -7,6 +7,9 @@ This is experimental memory work for Rails `8.x`. It parses Rails and app source
 with Prism, optionally merges runtime evidence from a test run, then writes a
 profile that the gem's Rails engine can apply.
 
+Project overview, limitations, and benchmark context:
+[marianposaceanu.com/projects/rails-dependency-pruner](https://marianposaceanu.com/projects/rails-dependency-pruner)
+
 ## requirements
 
 - Ruby `3.2+`
