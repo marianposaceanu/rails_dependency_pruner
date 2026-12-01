@@ -4,7 +4,7 @@ Find out how much memory your Rails app can save by loading less code at boot, a
 
 **Requires Ruby 4.x and Rails 8.x.** CI covers Rails 8.0 and 8.1. [Version support](docs/rails-version-support.md)
 
-[How each optimization works](#how-each-optimization-works) · [Try it on your app](#try-it-on-your-app)
+[How each optimization works](#how-each-optimization-works) · [The 100 MB experiment](#can-it-run-in-100-mb) · [Try it on your app](#try-it-on-your-app)
 
 ## Is it ready for production?
 
@@ -25,6 +25,12 @@ In the v0.5.0 rehearsal, an isolated production Rails app used **14.24 MiB less 
 | Warm p95 in that run | 13.46 ms | **11.54 ms** |
 
 Five fresh processes per side used Ruby 4.0.10, Rails 8.1.4.1 and the same GC settings on Linux arm64. All reviewed responses, jobs, tasks, rollout and restart rollback passed. [Release measurements and commands](docs/research/release-0.5.0.md)
+
+## Can it run in 100 MB?
+
+**The lowest verified result was 112.96 MiB (118.44 MB) per process after requests, jobs, tasks and a full GC.** That leaves an 18.44 MB gap to a 100 MB budget. In a repeat of the released setup, ordinary Rails used 161.04 MiB and the approved profile used 147.00 MiB. Keeping YJIT on and adjusting Ruby's heap brought the profile to 140.34 MiB. Turning YJIT off and using jemalloc with tighter GC reached 112.96 MiB. [Five configurations and how to reproduce them](docs/research/100mb-rss.md)
+
+With two Puma workers under HTTP traffic, the lower-memory setup cut peak server memory from **370.44 to 200.03 MiB** and served **10.9% fewer requests per second**. Compiling a Rails template helper with Spinel increased single-process RSS in all 12 matched comparisons, so the gem uses the Ruby implementation. [HTTP throughput and p99](docs/research/100mb-rss.md#what-did-it-cost-under-http-traffic) · [Spinel experiment](docs/research/spinel-template-path.md)
 
 ## How it works
 
@@ -199,6 +205,35 @@ Master preloads Rails --> Process.warmup --> fork two workers --> serve HTTP
 ```
 
 In the longer two-worker runs, adding this Puma hook to the approved profile saved a further **13.67 MiB** of median peak memory. Warm p99 went from **30.19 to 31.33 ms**. The cluster verifier can run this experiment against your release. [Pre-fork warmup measurements and command](docs/research/production-puma-0.5.0.md#preparing-the-master-before-fork)
+
+</details>
+
+<details>
+<summary>Reduce server memory with YJIT and allocator settings</summary>
+
+```text
+YJIT on  --> compile hot Ruby code --> keep machine code in memory
+YJIT off --> interpret Ruby code   --> save that memory
+
+jemalloc --> one arena for allocations across threads
+         --> zero decay delay --> release unused pages sooner
+```
+
+These are release-image settings. Switching off YJIT alone saved **23.91 MiB** per process on the approved profile. The lowest verified setup also used jemalloc and a smaller Ruby heap. Its warm p99 latency under concurrent traffic rose from **31.05 to 32.58 ms**. [Memory, latency and exact settings](docs/research/100mb-rss.md)
+
+</details>
+
+<details>
+<summary>Compile an isolated Rails method with Spinel</summary>
+
+```text
+Build    Rails template-path method --> Spinel --> native extension
+Request  template lookup --> plain UTF-8 strings and Boolean? --> native
+                                             |
+                                             +-- other inputs --> Rails
+```
+
+The method builds names such as `items/_card`. In a traced workload, 468 calls used the native code and 203 took the Ruby fallback. Against a matched Ruby control, the compiled version added **0.61 MiB** per process with YJIT on and **0.76 MiB** on the lower-memory setup. The build script and probe live in this repository. [Behavior checks and four-way comparison](docs/research/spinel-template-path.md)
 
 </details>
 
