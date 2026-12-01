@@ -1,78 +1,80 @@
-#!/usr/bin/env python3
-"""Summarize private CRuby heap dumps without emitting string values, paths or addresses."""
-import argparse
-from collections import Counter
-import heapq
-import json
-from pathlib import Path
-import re
+#!/usr/bin/env ruby
+# frozen_string_literal: true
 
+require_relative "heap_dump"
 
-def source_group(path):
-    if not path:
-        return "unattributed"
-    gem = re.search(r"/gems/([^/]+)-\d[^/]*/", path)
-    if gem:
-        return gem.group(1)
-    if path.startswith("/tmp/app/"):
-        return "application"
-    return "ruby_or_other"
+def allocation_source(path)
+  return "unattributed" if path.nil? || path.empty?
+  gem = path[%r{/gems/([^/]+)-\d[^/]*/}, 1]
+  return gem if gem
+  return "application" if path.start_with?("/tmp/app/")
 
+  "ruby_or_other"
+end
 
-def objects(path):
-    with path.open() as stream:
-        for line in stream:
-            yield json.loads(line)
+# Keep only the requested survivors. A tie at the cutoff keeps the object
+# already selected. Among existing ties the lowest address is evicted first.
+def track_largest(largest, limit, row, size, origin)
+  full = largest.size == limit
+  return if full && size <= largest.first.first
 
+  entry = [size, row.fetch("address"), origin, row.fetch("struct") { row.fetch("type") }]
+  if full
+    largest.shift
+    index = largest.bsearch_index { |other| (other <=> entry).positive? }
+    largest.insert(index || largest.size, entry)
+  else
+    largest << entry
+    largest.sort! if largest.size == limit
+  end
+end
 
-def summarize(path, top):
-    by_origin, interned, vm_sets = Counter(), Counter(), []
-    largest = []
-    count = 0
-    for row in objects(path):
-        size = row.get("memsize", 0)
-        origin = source_group(row.get("file"))
-        if row.get("fstring"):
-            interned[origin] += 1
-        if row.get("struct") == "VM/concurrent_set":
-            vm_sets.append(size)
-        if "generation" not in row:
-            continue
-        by_origin[origin] += size
-        count += 1
-        item = (size, row["address"], origin, row.get("struct", row["type"]))
-        if len(largest) < top:
-            heapq.heappush(largest, item)
-        elif size > largest[0][0]:
-            heapq.heapreplace(largest, item)
+def summarize(path, top)
+  by_source = Hash.new(0)
+  interned = Hash.new(0)
+  vm_sets = []
+  largest = []
+  survivors = 0
 
-    referrers = {address: Counter() for _, address, _, _ in largest}
-    for row in objects(path):
-        hits = referrers.keys() & row.get("references", ())
-        if hits:
-            kind = row.get("struct", row["type"])
-            if row["type"] == "ROOT":
-                kind = "ROOT/" + row["root"]
-            for address in hits:
-                referrers[address][kind] += 1
-    return {
-        "traced_survivors": count,
-        "traced_shallow_bytes": sum(by_origin.values()),
-        "shallow_bytes_by_allocation_source": dict(by_origin.most_common()),
-        "interned_strings_by_allocation_source": dict(interned.most_common()),
-        "vm_concurrent_set_bytes": sorted(vm_sets),
-        "largest_traced_objects": [
-            {"bytes": size, "allocation_source": origin, "type": kind, "direct_referrers": referrers[address]}
-            for size, address, origin, kind in sorted(largest, reverse=True)
-        ],
-    }
+  HeapDump.each_object(path) do |row|
+    size = row.fetch("memsize", 0)
+    origin = allocation_source(row["file"])
+    interned[origin] += 1 if row["fstring"]
+    vm_sets << size if row["struct"] == "VM/concurrent_set"
+    next unless row.key?("generation")
 
+    by_source[origin] += size
+    survivors += 1
+    track_largest(largest, top, row, size, origin)
+  end
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("heaps", type=Path, nargs="+")
-    parser.add_argument("--top", type=int, default=8, help="largest traced survivors to follow per heap")
-    args = parser.parse_args()
-    if args.top < 1:
-        parser.error("--top must be positive")
-    print(json.dumps([summarize(path, args.top) for path in args.heaps], indent=2))
+  referrers = largest.to_h { |_, address, _, _| [address, Hash.new(0)] }
+  HeapDump.each_object(path) do |row|
+    next unless row.key?("references")
+    kind = row.fetch("struct") { row.fetch("type") }
+    kind = "ROOT/#{row.fetch("root")}" if row["type"] == "ROOT"
+    row.fetch("references").uniq.each do |address|
+      counts = referrers[address]
+      counts[kind] += 1 if counts
+    end
+  end
+
+  {
+    traced_survivors: survivors,
+    traced_shallow_bytes: by_source.values.sum,
+    shallow_bytes_by_allocation_source: HeapDump.ranked_counts(by_source),
+    interned_strings_by_allocation_source: HeapDump.ranked_counts(interned),
+    vm_concurrent_set_bytes: vm_sets.sort,
+    largest_traced_objects: largest.sort.reverse.map do |size, address, origin, kind|
+      { bytes: size, allocation_source: origin, type: kind, direct_referrers: referrers.fetch(address) }
+    end
+  }
+end
+
+top = 8
+parser = HeapDump.parser("Summarize private CRuby heap dumps without printing string values, paths or addresses.")
+parser.on("--top N", OptionParser::DecimalInteger, "Largest traced survivors to follow per heap (default 8)") do |limit|
+  raise OptionParser::InvalidArgument, "--top must be positive" unless limit.positive?
+  top = limit
+end
+HeapDump.report(parser) { |path| summarize(path, top) }
