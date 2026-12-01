@@ -4,6 +4,24 @@ Find out how much memory your Rails app can save by loading less code at boot, a
 
 **Requires Ruby 4.x and Rails 8.x.** CI covers Rails 8.0 and 8.1. [Version support](docs/rails-version-support.md)
 
+## What did it save on a real app?
+
+On a production Rails application, the profile kept every Rails framework. It deferred application eager loading and loaded Active Record before serving the first request. The Linux arm64 rehearsal used Ruby 4.0.10, Rails 8.1.4.1 and synthetic data. Each run exercised 83 requests including an authenticated session, then two jobs and Rake tasks.
+
+| Per process, median of five runs | Baseline | With profile | Saved |
+| --- | ---: | ---: | ---: |
+| RSS after the workload and a full GC | 160.09 MiB | 147.57 MiB | **12.51 MiB (7.82%)** |
+| Objects allocated during the workload, including boot | 1,288,463 | 783,326 | 505,137 |
+| Live objects after the final GC | 369,364 | 329,383 | 39,981 |
+| Time spent in GC | 186.06 ms | 132.70 ms | 53.35 ms |
+| Collections | 21 | 17 | 4 |
+
+Both variants used the same opt-in Ruby GC settings. With the image's default settings, a separate comparison saved **4.50 MiB** on the full workload. The tuned request-only run projected about **214 ms less GC time per 1,000 similar warmed requests**.
+
+**For a rolling deploy, budget for startup as well as steady traffic.** In a separate preloaded Puma cluster with two workers, the profile used **43.16 MiB more before traffic** and **13.29 MiB less after warmup**, measured across the whole cluster using proportional set size (PSS), which accounts for shared pages. The first health request rose from 4.61 to 11.48 ms. Warm p95 fell from 37.71 to 32.74 ms. All 4,998 HTTP requests passed.
+
+The rehearsal verified profile approval, rollout patch application and rollback. This supports a controlled canary for this app. Live traffic, external delivery and background queue polling still need validation. [Benchmark details and reproduction commands](docs/real-app-benchmark.md)
+
 ## How it works
 
 <!-- Original ASCII diagrams using the directed-flow examples at https://asciidiagrams.github.io/ as a visual reference. -->
@@ -102,4 +120,3 @@ Run `bundle exec rails-dependency-pruner --help` for the full command list.
 - [Profile format](docs/profile-schema.md) and [available changes to boot behavior](docs/transform-registry.md)
 - [Lazy-loaded gems](docs/lazy-gems.md) and [Active Storage's Vips analyzer](docs/active-storage-vips-analyzer.md)
 - [Lobsters benchmark and first-request tradeoff](docs/lobsters-ruby405-rails813.md)
-- [Project background](https://marianposaceanu.com/projects/rails-dependency-pruner)
