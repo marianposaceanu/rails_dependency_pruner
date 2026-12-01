@@ -6,21 +6,17 @@ Find out how much memory your Rails app can save by loading less code at boot, a
 
 ## What did it save on a real app?
 
-In the v0.2.0 rehearsal on a production Rails application, the profile kept every Rails framework. It deferred application eager loading and loaded Active Record before serving the first request. The Linux arm64 rehearsal used Ruby 4.0.10, Rails 8.1.4.1 and synthetic data. Each run exercised 83 requests including an authenticated session, then two jobs and Rake tasks.
+In the v0.5.0 rehearsal, an isolated production Rails app used **14.24 MiB less memory per process after GC** and allocated **532,324 fewer objects**. It kept every Rails framework. The savings came from how it loaded code and handled requests.
 
-| Per process, median of five runs | Baseline | With profile | Saved |
-| --- | ---: | ---: | ---: |
-| RSS after the workload and a full GC | 160.09 MiB | 147.57 MiB | **12.51 MiB (7.82%)** |
-| Objects allocated during the workload, including boot | 1,288,463 | 783,326 | 505,137 |
-| Live objects after the final GC | 369,364 | 329,383 | 39,981 |
-| Time spent in GC | 186.06 ms | 132.70 ms | 53.35 ms |
-| Collections | 21 | 17 | 4 |
+| Median per process | Ordinary Rails | Approved profile |
+| --- | ---: | ---: |
+| RSS after requests, jobs, tasks and full GC | 160.97 MiB | **146.73 MiB** |
+| Objects allocated through boot and that workload | 1,290,906 | 758,582 |
+| Time spent in natural GC | 163.80 ms | 117.99 ms |
+| First request in a separate request-only run | **1.25 ms** | 3.32 ms |
+| Warm p95 in that run | 13.46 ms | **11.54 ms** |
 
-Both variants used the same opt-in Ruby GC settings. With the image's default settings, a separate comparison saved **4.50 MiB** on the full workload. The tuned request-only run projected about **214 ms less GC time per 1,000 similar warmed requests**.
-
-**For a rolling deploy, budget for startup as well as steady traffic.** In a separate preloaded Puma cluster with two workers, the profile used **43.16 MiB more before traffic** and **13.29 MiB less after warmup**, measured across the whole cluster using proportional set size (PSS), which accounts for shared pages. The first health request rose from 4.61 to 11.48 ms. Warm p95 fell from 37.71 to 32.74 ms. All 4,998 HTTP requests passed.
-
-The rehearsal verified profile approval, rollout patch application and rollback. This supports a controlled canary for this app. Live traffic, external delivery and background queue polling still need validation. [Benchmark details and reproduction commands](docs/real-app-benchmark.md)
+Five fresh processes per side used Ruby 4.0.10, Rails 8.1.4.1 and the same GC settings on Linux arm64. All reviewed responses, jobs, tasks, rollout and restart rollback passed. This supports a controlled canary for this app. Live traffic, external delivery and worker memory at peak concurrency still need app-specific verification. [Release measurements and commands](docs/research/release-0.5.0.md) · [Two-worker Puma measurements on an earlier profile](docs/research/ruby-performance.md#what-changes-in-a-real-puma-cluster)
 
 ## How it works
 
@@ -84,6 +80,8 @@ For an app that retains Action Pack, two optional `plan` flags address different
 - `--cache-static-paths` reuses filenames for reviewed GET and HEAD paths when Rails serves public files. It checks each path on disk every time. On one app the option saved about 20 allocations per warmed request. [Paired measurement and tradeoffs](docs/research/reviewed-request-paths.md)
 
 For faster CRuby startup, `--precompiled-iseq` reads bytecode prebuilt by Bootsnap in the release image. On this app it saved 170 ms of Rails initialization and added 2.64 MiB of RSS after traffic. [Build command and paired results](docs/research/precompiled-rails-boot.md)
+
+If you are reviewing optional Rails engines, `--noop-railties` can register empty Railties for Action Cable, Action Mailbox or Action Text when your manifest and the boot plan agree. Run the normal unpruned workload first. A healthy endpoint alone can miss disappearing routes. [Reviewed manifest example and six public Rails apps](docs/research/optional-railties.md)
 
 ### 3. Measure the same requests with and without the profile
 
