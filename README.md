@@ -1,106 +1,58 @@
 # rails_dependency_pruner
 
-Find Rails constants your app does not appear to use, then block them with
-guards during boot.
-
-This is experimental memory work for Rails `8.x`. It parses Rails and app source
-with Prism, optionally merges runtime evidence from a test run, then writes a
-profile that the gem's Rails engine can apply.
+Measure the cost of loading Rails frameworks and gems under an application workload.
+The CLI uses static analysis and runtime evidence to plan changes for a specific
+app. Its early boot shim can apply a measured, approved profile during deployment.
 
 Project overview, limitations, and benchmark context:
 [marianposaceanu.com/projects/rails-dependency-pruner](https://marianposaceanu.com/projects/rails-dependency-pruner)
 
 ## requirements
 
-- Ruby `3.2+`
+- Ruby `4.x`
 - Rails `8.x`
 
 ## install
 
-Add to the app `Gemfile`:
+Bundle the tested gem source with the application. For adjacent checkouts:
 
 ```ruby
-gem "rails_dependency_pruner"
+gem "rails_dependency_pruner", path: "../rails_dependency_pruner"
 ```
 
-Then install:
-
-```bash
-bundle install
-```
+Use the same gem revision in build, measurement, and deployment. Run `bundle install`.
 
 ## quick start
 
-Build the default boot-pruning profile from the app root:
+Start by inspecting the app and generating a coverage manifest:
 
 ```bash
-bundle exec rails-dependency-pruner plan
+bundle exec rails-dependency-pruner doctor --app .
+bundle exec rails-dependency-pruner coverage template --app . --write config/pruner_coverage.yml
 ```
 
-Measure the profile before treating it as a win. See
-[docs/measurement.md](docs/measurement.md) for ablation runs and Rails memory
-bucket notes.
-
-Run `doctor --app . --json` before planning a profile. See
-[docs/doctor.md](docs/doctor.md) for the static capability report.
-Generate a starter coverage manifest with
-`coverage template --app . --write config/pruner_coverage.yml`; see
-[docs/coverage.md](docs/coverage.md).
-
-Add a coverage manifest and write a reviewed patch when you are ready to replace
-`rails/all` or comment unused railtie requires:
+For reversible rollout, stage the opt-in boot shim **before** profiling. Review
+and apply the patch in the application repo. Then review the actual request,
+job and integration workloads in the manifest.
 
 ```bash
-bundle exec rails-dependency-pruner plan \
-  --coverage config/pruner_coverage.yml \
-  --patch tmp/pruner-boot-plan.patch
+bundle exec rails-dependency-pruner shim --app . --patch tmp/pruner-shim.patch
+git apply --check tmp/pruner-shim.patch && git apply tmp/pruner-shim.patch
+bundle exec rails-dependency-pruner runtime collect --app . --coverage config/pruner_coverage.yml --output tmp/runtime.json
+bundle exec rails-dependency-pruner plan --app . --coverage config/pruner_coverage.yml --runtime-evidence tmp/runtime.json
+bundle exec rails-dependency-pruner measure --app . --profile config/rails_dependency_pruner_profile.json \
+  --coverage config/pruner_coverage.yml --target requests --runs 5 --request-rounds 10 --output tmp/requests.json
 ```
 
-The generated schema v3 profile stores the boot plan, disabled frameworks,
-disabled railties, and per-framework explanations. The patch is still only a
-review artifact; the command does not modify the app.
-When a pruned framework owns conventional app paths, such as `app/jobs` or
-`app/channels`, the profile also records autoload/eager-load ignore suggestions.
+`measure` compares the baseline against a pinned canary for a release candidate or pinned production mode for an approved profile. Its summary
+includes RSS, retained objects, allocations, GC count and GC time. Additional
+request rounds show whether savings persist after warmup. A failed boot,
+request assertion or partial run produces a nonzero exit and a diagnostic report.
 
-Validate it before using it:
-
-```bash
-bundle exec rails-dependency-pruner check \
-  --app . \
-  --profile config/rails_dependency_pruner_profile.json
-```
-
-After a production verification passes, approve the profile for production-mode
-early boot:
-
-```bash
-bundle exec rails-dependency-pruner approve \
-  --app . \
-  --profile config/rails_dependency_pruner_profile.json \
-  --coverage config/pruner_coverage.yml \
-  --measurement tmp/pruner-ablation.json \
-  --approved-by release-owner
-```
-
-Production approval rejects unclassified dynamic require/load edges in
-boot-critical `config/*.rb` files and dynamic constantization that could resolve
-to pruned Rails namespaces. It also rejects profiles built from truncated
-runtime evidence. Successful approval records `approved_at`, `approved_by`, the
-verifier version, and verifier errors/warnings in profile safety metadata.
-
-Write one reviewed rollout patch after approval:
-
-```bash
-bundle exec rails-dependency-pruner rollout \
-  --app . \
-  --profile config/rails_dependency_pruner_profile.json \
-  --coverage config/pruner_coverage.yml \
-  --patch tmp/pruner-rollout.patch
-```
-
-The rollout patch includes the boot-plan change, early boot shim, env-gated
-production config, approved profile, and coverage manifest. It does not edit the
-app.
+Use a profile-pinned canary and exercise the disable switch before approval.
+The production check binds the reviewed evidence to the release. Approval
+assigns an approved profile ID for production boot.
+[Rollout and rollback](docs/rollout.md) · [Measurement](docs/measurement.md)
 
 Ask why a framework or require path was kept or pruned:
 
@@ -355,7 +307,7 @@ events to an NDJSON file. Set
 - `bundle exec rails-dependency-pruner patch --app . --profile config/rails_dependency_pruner_profile.json --patch tmp/pruner-boot-plan.patch`
 - `bundle exec rails-dependency-pruner shim --app . --patch tmp/pruner-early-boot.patch`
 - `bundle exec rails-dependency-pruner rollout --app . --profile config/rails_dependency_pruner_profile.json --coverage config/pruner_coverage.yml --patch tmp/pruner-rollout.patch`
-- `bundle exec rails-dependency-pruner measure --app . --profile config/rails_dependency_pruner_profile.json --coverage config/pruner_coverage.yml --variants baseline,boot_prune --runs 5 --process-memory-details --output tmp/pruner-memory-report.json --markdown tmp/pruner-memory-report.md`
+- `bundle exec rails-dependency-pruner measure --app . --profile config/rails_dependency_pruner_profile.json --coverage config/pruner_coverage.yml --variants baseline,canary --target requests --request-rounds 10 --runs 5 --process-memory-details --output tmp/pruner-memory-report.json --markdown tmp/pruner-memory-report.md`
 - `bundle exec rails-dependency-pruner runtime collect --app . --coverage config/pruner_coverage.yml --output tmp/pruner-runtime.json`
 - `bundle exec rails-dependency-pruner explain ActiveRecord::Base --app .`
 - `bundle exec rails-dependency-pruner explain ActiveStorage --profile config/rails_dependency_pruner_profile.json`
@@ -394,6 +346,10 @@ are reported in `config_matches`.
 Routes are scanned as framework evidence too. Route DSL calls keep Action Pack,
 and route-specific hooks such as `mount ActionCable.server` or
 `direct :rails_blob` are reported in `route_matches`.
+
+## mp-com-redux benchmark
+
+The repository includes a release rehearsal for the real app and a separate two-worker Puma workload. [Measurements and reproduction instructions](docs/mp-com-redux.md)
 
 ## lobsters benchmark
 
