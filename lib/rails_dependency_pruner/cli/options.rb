@@ -516,7 +516,7 @@ module RailsDependencyPruner
         end
         raise ArgumentError, "--request-rounds must be positive" unless options.fetch(:request_rounds).positive?
         raise ArgumentError, "--runs must be positive" unless options.fetch(:runs).positive?
-        options[:variants] ||= options[:profile_path] ? %w[baseline boot_prune] : %w[baseline]
+        options[:variants] ||= default_measurement_variants(options[:profile_path])
         variants = options.fetch(:variants)
         supported = %w[baseline shadow boot_prune canary production no_eager_load skip_railties no_eager_load_skip_railties process_warmup]
         unknown = variants - supported
@@ -646,6 +646,16 @@ module RailsDependencyPruner
           return current_path if File.exist?(current_path)
 
           app_relative_path(app_root, path)
+        end
+
+        def default_measurement_variants(profile_path)
+          return ["baseline"] unless profile_path
+
+          profile = Profile.load(profile_path)
+          return %w[baseline boot_prune] unless profile.payload.dig("fingerprints", "source_manifest_sha256")
+          return %w[baseline production] if profile.payload.dig("safety", "production_allowed")
+
+          %w[baseline canary]
         end
 
         def coverage_request_paths(path)
