@@ -79,3 +79,30 @@ A separate same-source controlled experiment compared default Ruby GC settings w
 Tuning the heap reduced full-workload candidate RSS by 6.51 MiB and cost 22.51 ms of GC time compared with the untuned candidate. The baselines also used their row's settings. The gem leaves both settings under deployment control.
 
 A separate allocator experiment found that early `GC.compact` could increase memory in this workload. Among seven Linux trials it produced full-workload candidate RSS from about 146 to 168 MiB. Calling `Process.warmup` after initialization also increased memory in the three runs tested. The reference profile uses neither operation. The two Ruby GC settings above are explicit benchmark inputs. They affect the balance between memory, collection frequency and CPU time, and should be measured on each application's workload.
+
+## Linux preloaded Puma cluster
+
+The same approved profile ran under Puma 8.0.5 with a preloaded master, two workers, six threads per worker and eight concurrent HTTP clients. Each variant booted three times. The harness compared responses across eight routes on three hosts, including redirects and normalized response bodies. All 4,998 requests passed, including 4,608 timed requests. Every worker served traffic. All nine production process summaries recorded zero unexpected events.
+
+| Median across three boots | Baseline | Approved production |
+| --- | ---: | ---: |
+| Total PSS before first request | 153.14 MiB | 196.30 MiB |
+| Total PSS after concurrent traffic | 373.41 MiB | 360.13 MiB |
+| Boot | 1,314 ms | 1,008 ms |
+| First health request | 4.61 ms | 11.48 ms |
+| Warm p95 | 37.71 ms | 32.74 ms |
+| Warm p99 | 66.19 ms | 64.41 ms |
+
+PSS divides the cost of shared pages across the processes using them. Summing the master and both workers gives a cluster-wide measure. The profile used 43.16 MiB more at startup and saved 13.29 MiB (3.56%) after traffic. Each paired run saved warmed memory. Allow for the higher startup footprint when replacing workers or running old and new clusters together.
+
+To reproduce, use the tuned rehearsal above with `--output tmp/linux-rehearsal` from the gem checkout. The repository mount makes the rehearsal's frozen gem available at the absolute path in the application's lockfile.
+
+```sh
+mkdir -p tmp/puma-evidence
+docker run --pull=never --rm --network none --user 0:0 --entrypoint env \
+  -v "$PWD:$PWD:ro" -v "$PWD/tmp/linux-rehearsal/application:/prepared:ro" \
+  -v "$PWD/tmp/puma-evidence:/evidence:rw" \
+  -e RAILS_ENV=production -e RACK_ENV=production -e SECRET_KEY_BASE_DUMMY=1 \
+  -e BUNDLE_DEPLOYMENT=0 mp-com-deploy-review:83808be -u DATABASE_URL \
+  ruby "$PWD/script/verify_puma_cluster"
+```

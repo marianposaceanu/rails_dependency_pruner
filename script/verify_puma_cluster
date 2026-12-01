@@ -166,7 +166,8 @@ def measure(app, mode, run, profile_id, entries, vm_settings:)
   boot_ms = (monotonic - start) * 1000
   startup_log = File.read(log)
   raise "Puma did not preload the application" unless startup_log.include?("Preloading application")
-  ruby_description = startup_log.lines.find { |line| line.include?("Ruby version:") }&.split("Ruby version: ")&.last&.strip
+  ruby_description = startup_log[/Ruby version: (.+)/, 1]
+  raise "Puma did not report its Ruby build" unless ruby_description
   boot_memory = process_memory(master, workers, vm_settings)
   _, first_ms, = request(entries.first)
   warmup = traffic(entries, 1)
