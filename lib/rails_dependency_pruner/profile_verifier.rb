@@ -254,6 +254,9 @@ module RailsDependencyPruner
         end
         if measurement&.fetch("target", nil) == "requests"
           errors.concat(request_evidence_errors(entries))
+          measurements.each do |artifact|
+            errors.concat(measured_variant_errors(artifact))
+          end
         else
           errors << "production verify requires a request-target measurement"
         end
@@ -269,7 +272,7 @@ module RailsDependencyPruner
         errors = []
         baseline = profile.payload.dig("memory_policy", "baseline_variant") || "baseline"
         candidate = memory_policy_candidate_variant
-        complete_candidates = %w[boot_prune canary production all_approved_transforms]
+        complete_candidates = %w[canary production all_approved_transforms]
         if baseline != "baseline" || !complete_candidates.include?(candidate)
           errors << "production verify requires measurements for baseline and the complete enabled profile"
         end
@@ -293,6 +296,34 @@ module RailsDependencyPruner
               errors << "production verify missing successful #{method} #{entry['path']} in #{variant} run #{index + 1}"
             end
           end
+        end
+        errors
+      end
+
+      def measured_variant_errors(artifact)
+        errors = []
+        target = artifact["target"]
+        baseline = artifact.dig("runs", "baseline")
+        baseline_ok = baseline.is_a?(Array) && baseline.any? && baseline.all? do |run|
+          run.is_a?(Hash) && run["status"] == "ok" && run["early_boot_event_summary"].nil?
+        end
+        if !baseline_ok
+          errors << "production verify requires successful unpruned baseline runs for #{target}"
+        end
+
+        candidate = profile.payload.dig("memory_policy", "candidate_variant") || MemoryPolicy.default_candidate_variant(artifact)
+        runs = artifact.dig("runs", candidate)
+        if !runs.is_a?(Array) || runs.empty?
+          errors << "production verify requires raw pinned candidate runs for #{target}/#{candidate}"
+          return errors
+        end
+        expected_id = measurement_profile_id(artifact)
+        runs.each_with_index do |run, index|
+          summary = run["early_boot_event_summary"] if run.is_a?(Hash)
+          recorded = summary.is_a?(Hash) && %w[canary production].include?(summary["mode"])
+          next if recorded && run["status"] == "ok" && summary["profile_id"] == expected_id && summary["unexpected_events_count"] == 0
+
+          errors << "production verify requires a successful pinned canary or production run for #{target}/#{candidate} run #{index + 1}"
         end
         errors
       end
@@ -984,9 +1015,7 @@ module RailsDependencyPruner
         policy = profile.payload["memory_policy"]
         configured = policy["candidate_variant"].to_s if policy.is_a?(Hash)
         return configured unless configured.nil? || configured.empty?
-        return "all_approved_transforms" if measurement["ablation"] == true
-
-        %w[boot_prune production shadow].find { |name| measurement.fetch("variants", {}).key?(name) } || "boot_prune"
+        MemoryPolicy.default_candidate_variant(measurement)
       end
 
       def disable_eager_load_declared_workload_gaps

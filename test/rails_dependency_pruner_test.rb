@@ -1638,7 +1638,7 @@ class RailsDependencyPrunerTest < Minitest::Test
 
       build_profile(profile_path: profile_path, app_root: app_root, coverage_path: coverage_path)
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -2127,7 +2127,7 @@ class RailsDependencyPrunerTest < Minitest::Test
             "warmed_request_duration_ms_p95_median" => 10.0,
             "warmed_request_duration_ms_p99_median" => 20.0,
           },
-          "boot_prune" => {
+          "canary" => {
             "status" => "ok",
             "rss_kb_median" => 80_000,
             "first_request_duration_ms_median" => 30.0,
@@ -2168,7 +2168,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       approved = JSON.parse(File.read(profile_path))
       transform = approved.fetch("transforms").find { |entry| entry.fetch("id") == "disable_eager_load" }
       assert_equal "requests", transform.fetch("measurement_target")
-      assert_equal "boot_prune", transform.fetch("measurement_candidate_variant")
+      assert_equal "canary", transform.fetch("measurement_candidate_variant")
       assert_equal 20_000, transform.fetch("measured_saving_kb")
       assert_equal 10.0, transform.fetch("first_request_latency_ms_delta")
       assert_in_delta 0.3, transform.fetch("p95_latency_ms_delta"), 0.0001
@@ -2668,7 +2668,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         },
       )
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -3054,7 +3054,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         },
       )
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -3286,7 +3286,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         },
       )
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -3531,7 +3531,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         },
       )
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -3857,7 +3857,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         },
       )
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -4056,7 +4056,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         },
       )
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -5075,7 +5075,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       )
       assert build_status.success?, build_stderr
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -5224,7 +5224,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       )
       assert build_status.success?, build_stderr
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -5661,7 +5661,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         frameworks: "actionmailer,actionpack,activerecord",
       )
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -5937,7 +5937,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       file_payload = JSON.parse(File.read(profile_path))
       assert_equal payload.fetch("profile_id"), file_payload.fetch("profile_id")
 
-      verify_stdout, verify_stderr, verify_status = Open3.capture3(
+      verify_stdout, _verify_stderr, verify_status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -6152,7 +6152,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       assert rebuild_status.success?, rebuild_stderr
       assert_equal true, JSON.parse(rebuild_stdout).dig("evidence", "rollback_tested")
 
-      approved_stdout, approved_stderr, approved_status = Open3.capture3(
+      approved_stdout, _approved_stderr, approved_status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -6294,7 +6294,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       YAML
       build_profile(profile_path: profile_path, app_root: app_root, coverage_path: coverage_path)
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, _stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -6561,7 +6561,7 @@ class RailsDependencyPrunerTest < Minitest::Test
             "status" => "ok",
             "rss_kb_median" => 100_000,
           },
-          "boot_prune" => {
+          "canary" => {
             "status" => "ok",
             "rss_kb_median" => 60_000,
           },
@@ -6682,7 +6682,7 @@ class RailsDependencyPrunerTest < Minitest::Test
             "status" => "ok",
             "rss_kb_median" => 100_000,
           },
-          "boot_prune" => {
+          "canary" => {
             "status" => "ok",
             "rss_kb_median" => 60_000,
           },
@@ -6741,7 +6741,7 @@ class RailsDependencyPrunerTest < Minitest::Test
             "status" => "ok",
             "rss_kb_median" => 100_000,
           },
-          "boot_prune" => {
+          "canary" => {
             "status" => "ok",
             "rss_kb_median" => 60_000,
           },
@@ -6847,14 +6847,14 @@ class RailsDependencyPrunerTest < Minitest::Test
             "status" => "ok",
             "rss_kb_median" => 100_000,
           },
-          "boot_prune" => {
+          "canary" => {
             "status" => "ok",
             "rss_kb_median" => 60_000,
           },
         },
       ))
 
-      environment_stdout, environment_stderr, environment_status = Open3.capture3(
+      environment_stdout, _environment_stderr, environment_status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "verify",
@@ -7135,11 +7135,20 @@ class RailsDependencyPrunerTest < Minitest::Test
       ]
       measured = File.read(measurement_path)
       wrong_method = JSON.parse(measured)
-      wrong_method.fetch("runs").fetch("boot_prune").first.fetch("requests").first["method"] = "POST"
+      wrong_method.fetch("runs").fetch("canary").first.fetch("requests").first["method"] = "POST"
       File.write(measurement_path, JSON.generate(wrong_method))
       rejected_stdout, _stderr, rejected_status = Open3.capture3(*approve, chdir: ROOT.to_s)
       refute rejected_status.success?
-      assert_includes JSON.parse(rejected_stdout).fetch("errors"), "production verify missing successful GET /health in boot_prune run 1"
+      assert_includes JSON.parse(rejected_stdout).fetch("errors"), "production verify missing successful GET /health in canary run 1"
+      assert_equal before, JSON.parse(File.read(profile_path))
+
+      unpinned = JSON.parse(measured)
+      unpinned.dig("runs", "canary", 0, "early_boot_event_summary")["mode"] = "boot_prune"
+      File.write(measurement_path, JSON.generate(unpinned))
+      rejected_stdout, _stderr, rejected_status = Open3.capture3(*approve, chdir: ROOT.to_s)
+      refute rejected_status.success?
+      assert_includes JSON.parse(rejected_stdout).fetch("errors"),
+        "production verify requires a successful pinned canary or production run for requests/canary run 1"
       assert_equal before, JSON.parse(File.read(profile_path))
 
       File.write(measurement_path, measured)
@@ -11909,7 +11918,15 @@ class RailsDependencyPrunerTest < Minitest::Test
         requests = Array(report["request_paths"]).map do |path|
           { "method" => "GET", "path" => path, "status" => 200 }
         end
-        [name, [{ "status" => "ok", "requests" => requests }]]
+        run = { "status" => "ok", "requests" => requests }
+        if name == "canary"
+          run["early_boot_event_summary"] = {
+            "mode" => "canary",
+            "profile_id" => report.dig("profile", "profile_id"),
+            "unexpected_events_count" => 0,
+          }
+        end
+        [name, [run]]
       end
     end
 
@@ -11918,7 +11935,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       baseline = variants["baseline"]
       return unless baseline
 
-      candidate_name = %w[boot_prune all_approved_transforms production shadow].find { |name| variants.key?(name) }
+      candidate_name = %w[canary boot_prune all_approved_transforms production shadow].find { |name| variants.key?(name) }
       return unless candidate_name
 
       candidate = variants.fetch(candidate_name)
@@ -11939,7 +11956,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       candidate["unexpected_events_count"] = 0 unless candidate.key?("unexpected_events_count")
     end
 
-    def write_measurement_report(path:, profile_id:, baseline_rss_kb:, candidate_rss_kb:, candidate_variant: "boot_prune", coverage_digest: nil, request_paths: ["/"], coverage_workloads: %w[boot requests routes])
+    def write_measurement_report(path:, profile_id:, baseline_rss_kb:, candidate_rss_kb:, candidate_variant: "canary", coverage_digest: nil, request_paths: ["/"], coverage_workloads: %w[boot requests routes])
       request_status_matrix = request_paths.to_h do |request_path|
         [
           request_path,
@@ -11978,7 +11995,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       File.write(path, JSON.pretty_generate(report))
     end
 
-    def write_environment_measurement_report(path:, profile_id:, baseline_rss_kb:, candidate_rss_kb:, candidate_variant: "boot_prune", coverage_digest: nil, coverage_workloads: %w[boot requests routes])
+    def write_environment_measurement_report(path:, profile_id:, baseline_rss_kb:, candidate_rss_kb:, candidate_variant: "canary", coverage_digest: nil, coverage_workloads: %w[boot requests routes])
       report = {
         "target" => "environment",
         "profile" => {
@@ -12002,6 +12019,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "workloads" => coverage_workloads,
         }
       end
+      add_raw_request_runs(report)
       File.write(path, JSON.pretty_generate(report))
     end
 

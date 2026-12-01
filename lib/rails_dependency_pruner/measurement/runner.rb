@@ -347,15 +347,24 @@ module RailsDependencyPruner
           return env if selected_profile_path.nil? || !active_profile
 
           env["RAILS_DEPENDENCY_PRUNER_PROFILE"] = selected_profile_path
-          if %w[shadow boot_prune canary production].include?(variant)
-            env["RAILS_DEPENDENCY_PRUNER_MODE"] = variant
-            if %w[canary production].include?(variant)
-              env["RAILS_DEPENDENCY_PRUNER_PROFILE_ID"] = Profile.load(selected_profile_path).profile_id
-            end
-          elsif variant_profile_path
-            env["RAILS_DEPENDENCY_PRUNER_MODE"] = "boot_prune"
+          mode = mode_for_variant(variant, selected_profile_path)
+          env["RAILS_DEPENDENCY_PRUNER_MODE"] = mode
+          if %w[canary production].include?(mode)
+            env["RAILS_DEPENDENCY_PRUNER_PROFILE_ID"] = Profile.load(selected_profile_path).profile_id
           end
           env
+        end
+
+        def mode_for_variant(variant, selected_profile_path)
+          return variant if %w[shadow boot_prune canary production].include?(variant)
+          return "boot_prune" unless variant == "all_approved_transforms"
+
+          source = Profile.load(selected_profile_path)
+          # Historical exploratory profiles lack release fingerprints. They can
+          # still be measured, but their results cannot authorize production.
+          return "boot_prune" if source.payload.dig("fingerprints", "source_manifest_sha256").nil?
+
+          source.payload.dig("safety", "production_allowed") == true ? "production" : "canary"
         end
 
         def coverage_manifest

@@ -48,6 +48,13 @@ module RailsDependencyPruner
 
     attr_reader :policy, :measurement
 
+    def self.default_candidate_variant(measurement)
+      return "all_approved_transforms" if measurement["ablation"] == true
+
+      variants = measurement.fetch("variants", {})
+      %w[production canary boot_prune shadow].find { |name| variants.key?(name) } || "boot_prune"
+    end
+
     def initialize(policy:, measurement:)
       @policy = deep_stringify(policy || {})
       @measurement = deep_stringify(measurement || {})
@@ -585,9 +592,7 @@ module RailsDependencyPruner
       end
 
       def default_candidate_variant
-        return "all_approved_transforms" if measurement["ablation"] == true
-
-        %w[boot_prune production shadow].find { |name| measurement.fetch("variants", {}).key?(name) } || "boot_prune"
+        self.class.default_candidate_variant(measurement)
       end
 
       def variant_summary(name)

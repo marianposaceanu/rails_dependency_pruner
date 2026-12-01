@@ -43,7 +43,7 @@ bundle exec rails-dependency-pruner measure \
   --app . \
   --profile config/rails_dependency_pruner_profile.json \
   --coverage config/pruner_coverage.yml \
-  --variants baseline,boot_prune \
+  --variants baseline,canary \
   --target requests \
   --runs 5 \
   --process-memory-details \
@@ -137,9 +137,16 @@ bundle exec rails-dependency-pruner approve \
 The request artifact drives the memory-policy gate. Every artifact in the suite
 must name the same profile id, coverage digest, and Rails env as the profile.
 
-For ablation reports, the default candidate is `all_approved_transforms`. For
-regular measurement reports, the default candidate is `boot_prune`. The policy
-fails production approval when:
+Release measurements compare an unpruned baseline with the exact profile in
+pinned canary or production mode. Each candidate process records the profile
+ID, mode and unexpected-event count. The verifier checks these records for
+every supplied run. To measure a candidate before approval, use
+`--variants baseline,canary`. For an approved release use
+`--variants baseline,production`. When both are present the regular measurement
+report selects production. In ablation reports, `all_approved_transforms` uses
+the pinned candidate for profiles that have a source fingerprint.
+
+The verifier rejects an artifact or suite when any of these conditions apply.
 
 - the measurement artifact is missing
 - a measurement suite omits either `environment` or `requests` targets
