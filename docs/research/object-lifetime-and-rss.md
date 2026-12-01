@@ -20,3 +20,9 @@ The Mesh allocator research shows how physical-page placement affects memory use
 ## A measured Rails example
 
 On CRuby 4.0.10 and Rails 8.1.4.1, warming the router in a preloaded Puma master brought median first-request latency from 12.41 to 3.48 ms across six paired cluster starts. Whole-cluster PSS after traffic moved from 360.97 to 360.51 MiB and the workers took 15 ms longer to reach readiness. The defensible reason to use this warmup is the observed first-request improvement. [Method and samples](ruby-performance.md#what-changes-in-a-real-puma-cluster)
+
+## A smaller object graph during profile loading
+
+At startup the pruner reads ownership evidence for each require path. The earlier implementation grouped the evidence into one array per path, then scanned each group to produce a single yes/no decision. v0.5.0 records the decision as each ownership record arrives. A path stays eligible if any owner was pruned or unknown. Paths absent from the ownership table keep their previous behavior.
+
+On a frozen release profile with 240 paths and 240 ownership records, the two implementations returned identical lists. On CRuby 4.0.10 on macOS arm64, allocations per selection fell from **246 to 5**. Median time fell from **48.84 to 38.17 microseconds**. Each variant ran 1,000 selections per sample in six alternating samples. Both used frozen string literals. Further tests cover several owners of one path, missing provenance and retained frameworks. This is a one-time reduction of 241 temporary objects at process startup. The timed loop provides no independent estimate of RSS savings. [Boot implementation](../../lib/rails_dependency_pruner/early_boot.rb)
