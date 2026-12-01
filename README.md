@@ -20,7 +20,7 @@ In the v0.5.0 rehearsal, an isolated production Rails app used **14.24 MiB less 
 | --- | ---: | ---: |
 | RSS after requests, jobs, tasks and full GC | 160.97 MiB | **146.73 MiB** |
 | Objects allocated through boot and that workload | 1,290,906 | 758,582 |
-| Time spent in natural GC | 163.80 ms | 117.99 ms |
+| GC time through the final full collection | 163.80 ms | 117.99 ms |
 | First request in a separate request-only run | **1.25 ms** | 3.32 ms |
 | Warm p95 in that run | 13.46 ms | **11.54 ms** |
 

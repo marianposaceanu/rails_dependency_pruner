@@ -13,8 +13,10 @@ Five fresh processes per side ran in alternating order. Each served eight review
 | RSS after final full GC | 160.97 MiB | 146.73 MiB | −14.24 MiB |
 | Objects allocated during boot and workload | 1,290,906 | 758,582 | −532,324 |
 | Live Ruby heap slots after GC | 370,367 | 332,164 | −38,203 |
-| Natural collections | 21 | 18 | −3 |
-| Natural GC time | 163.80 ms | 117.99 ms | −45.81 ms |
+| Collections including the final full GC | 21 | 18 | −3 |
+| GC time through the final full collection | 163.80 ms | 117.99 ms | −45.81 ms |
+
+Before the explicit final collection, ordinary Rails had spent 138.21 ms in 20 collections and the approved profile had spent 95.18 ms in 17 collections. RSS in the table was read after that final collection.
 
 | Request-only median | Ordinary Rails | Approved profile |
 | --- | ---: | ---: |
