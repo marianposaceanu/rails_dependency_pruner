@@ -23,7 +23,13 @@ Five fresh processes per side ran in alternating order. Each served eight review
 | Warm p95 / p99 | 13.46 / 16.88 ms | 11.54 / 15.32 ms |
 | RSS after requests and full GC | 152.52 MiB | 139.39 MiB |
 
-The 5 MiB memory gate passed for the request-only and full workloads. Shadow boot, pinned canary, approval, rollout patch application, production replay and disable-and-restart rollback passed. The approved request runs recorded zero unexpected events. A production canary still needs the target app's traffic, worker lifecycle, delivery integrations and memory headroom. The published cluster measurements used an earlier profile. [Two-worker Puma experiment](ruby-performance.md#what-changes-in-a-real-puma-cluster)
+The 5 MiB memory gate passed for the request-only and full workloads. Shadow boot, pinned canary, approval, rollout patch application, production replay and disable-and-restart rollback passed. The approved request runs recorded zero unexpected events.
+
+### What the canary approval covers
+
+The rehearsal manifest set a minimum of **83 requests**. The pinned canary served **83 synthetic requests with zero unexpected events**. Approval used that request count. The manifest recorded no elapsed duration. The verifier's default sample threshold is one hour or 10,000 requests when the app supplies no overrides. [Canary sample rules](../../lib/rails_dependency_pruner/coverage_manifest.rb)
+
+This evidence supports a limited production canary. A wider rollout still needs the target release under live traffic, background queue polling, external delivery and peak worker memory. The published cluster measurements used an earlier profile. [Rollout procedure](../rollout.md) · [Two-worker Puma experiment](ruby-performance.md#what-changes-in-a-real-puma-cluster)
 
 ## Repeat with your app
 
