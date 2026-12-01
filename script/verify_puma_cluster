@@ -137,7 +137,7 @@ rescue Errno::ESRCH, Errno::ECHILD
   # The boot error is in the Puma log for this run.
 end
 
-def measure(app, mode, run, profile_id, entries, vm_settings:)
+def measure(app, mode, run, profile_id, entries, vm_settings:, precompiled_iseq:)
   label = "#{run}-#{mode}"
   socket = File.join(File.dirname(app), "control.sock")
   log = File.join(OUTPUT, "#{label}.log")
@@ -156,6 +156,13 @@ def measure(app, mode, run, profile_id, entries, vm_settings:)
   # Replace the complete set, including settings inherited from the image.
   ENV.each_key { |name| env[name] = nil if ruby_vm_setting?(name) }
   env.merge!(vm_settings)
+  if precompiled_iseq
+    system(
+      env, "bundle", "exec", "bootsnap", "--cache-dir", "vendor/pruner-cache",
+      "precompile", "-j", "0", "--no-yaml", "--gemfile", "app", "config", "lib",
+      chdir: app, exception: true
+    )
+  end
   start = monotonic
   master = Process.spawn(
     env, "bundle", "exec", "puma", "-C", "config/puma.rb",
@@ -207,7 +214,10 @@ MODES.each_with_index do |mode, index|
   result = Dir.mktmpdir("puma-validation-") do |dir|
     app = File.join(dir, "application")
     FileUtils.cp_r(SOURCE, app)
-    measure(app, mode, index + 1, profile.fetch("profile_id"), entries, vm_settings: vm_settings)
+    measure(
+      app, mode, index + 1, profile.fetch("profile_id"), entries,
+      vm_settings: vm_settings, precompiled_iseq: profile.dig("extreme_boot", "precompiled_iseq") == true
+    )
   end
   if environment.key?("startup_yjit_enabled")
     actual_yjit = result.fetch(:ruby).split.include?("+YJIT")
