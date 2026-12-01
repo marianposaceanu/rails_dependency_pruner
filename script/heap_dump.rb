@@ -18,12 +18,15 @@ module HeapDump
     OptionParser.new do |options|
       options.banner = "Usage: #{File.basename($PROGRAM_NAME)} [options] HEAP..."
       options.separator description
-      options.on("-h", "--help", "Show this help") { puts options; exit }
+      options.on("-h", "--help", "Show this help") do
+        puts options
+        exit
+      end
     end
   end
 
   def self.report(parser)
-    parser.parse!
+    parser.permute!
     raise OptionParser::MissingArgument, "HEAP" if ARGV.empty?
 
     puts JSON.pretty_generate(ARGV.map { |path| yield path })
