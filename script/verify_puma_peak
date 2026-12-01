@@ -22,18 +22,15 @@ def positive(value):
     return count
 
 
-def order(runs, prefork):
-    arms = ["baseline", "production"]
-    if prefork:
-        arms.append("prefork")
+def order(runs, arms):
     orders = [arms[index:] + arms[:index] for index in range(len(arms))]
-    if prefork:
+    if len(arms) == 3:
         orders += [list(reversed(block)) for block in orders]
     for index in range(runs):
         yield from orders[index % len(orders)]
 
 
-def trial(release, image, arm, rounds, folder):
+def trial(release, image, arm, rounds, folder, observer_image=None):
     name = "pruner-peak-" + secrets.token_hex(8)
     token = secrets.token_hex(16)
     frozen_gem = release / "rails_dependency_pruner"
@@ -55,7 +52,7 @@ def trial(release, image, arm, rounds, folder):
             with (folder / "observer.log").open("w") as log:
                 observer = docker("run", "--rm", "--name", client, "--network", f"container:{server}",
                                   "--pid", f"container:{server}", "--cgroupns=private", "--cap-add", "SYS_PTRACE",
-                                  *common, "-v", f"{name}:/tmp/app:ro", *evidence, image, PROBE,
+                                  *common, "-v", f"{name}:/tmp/app:ro", *evidence, observer_image or image, PROBE,
                                   "observe", arm, str(rounds), check=False, stdout=log, stderr=subprocess.STDOUT)
             if observer.returncode:
                 raise RuntimeError(f"Cluster check failed. See Puma and observer logs in {folder}")
@@ -81,39 +78,66 @@ def verify_summaries(folder, row, profile_id):
     return summaries
 
 
+def rehearsal_metadata(release):
+    run = json.loads((release / "run.json").read_text())
+    profile = json.loads((release / "application" / PROFILE).read_text())
+    if not run["image"] or not (release / "rails_dependency_pruner").is_dir():
+        raise ValueError(f"{release}: expected a Linux rehearsal with a frozen gem and a local image")
+    if profile["safety"]["production_allowed"] is not True or profile["profile_id"] != run["profile_id"]:
+        raise ValueError(f"{release}: rehearsal and approved profile must match")
+    return run
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rehearsal", type=Path, help="directory produced by script/verify_app_release")
     parser.add_argument("--output", required=True, type=Path, help="a fresh directory for private evidence")
     parser.add_argument("--runs", type=positive, default=3, help="fresh boots per configuration (default 3)")
     parser.add_argument("--rounds", type=positive, default=12, help="timed rotations per client (default 12)")
-    parser.add_argument("--prefork-warmup", action="store_true", help="also try Process.warmup before Puma forks")
+    parser.add_argument("--observer-image", help="local Ruby 4 image for the HTTP clients when comparing server images")
+    variants = parser.add_mutually_exclusive_group()
+    variants.add_argument("--prefork-warmup", action="store_true", help="also try Process.warmup before Puma forks")
+    variants.add_argument("--compare-rehearsal", type=Path, help="compare two approved releases in alternating order")
     args = parser.parse_args()
     release = args.rehearsal.resolve()
-    run = json.loads((release / "run.json").read_text())
-    profile = json.loads((release / "application" / PROFILE).read_text())
-    if not run["image"] or not (release / "rails_dependency_pruner").is_dir():
-        parser.error("use a Linux rehearsal with its frozen path gem and local release image")
-    if profile["safety"]["production_allowed"] is not True or profile["profile_id"] != run["profile_id"]:
-        parser.error("the rehearsal and its approved profile must match")
+    configurations = {"baseline": (release, "baseline"), "production": (release, "production")}
+    if args.compare_rehearsal:
+        candidate = args.compare_rehearsal.resolve()
+        configurations = {"reference": (release, "production"), "candidate": (candidate, "production")}
+    elif args.prefork_warmup:
+        configurations["prefork"] = (release, "prefork")
+    releases = {source for source, arm in configurations.values()}
+    try:
+        metadata = {source: rehearsal_metadata(source) for source in releases}
+    except (OSError, KeyError, ValueError) as error:
+        parser.error(str(error))
+    observer_image = args.observer_image or metadata[release]["image"]
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         parser.error("use an empty evidence directory to keep the runs separate")
     rows = []
-    for index, arm in enumerate(order(args.runs, args.prefork_warmup), start=1):
-        folder = output / f"{index:02}-{arm}"
-        row = trial(release, run["image"], arm, args.rounds, folder)
-        if rows and row["response_digest"] != rows[0]["response_digest"]:
-            raise ValueError(f"{folder.name}: responses differ from baseline")
+    for index, label in enumerate(order(args.runs, list(configurations)), start=1):
+        source, arm = configurations[label]
+        run = metadata[source]
+        folder = output / f"{index:02}-{label}"
+        row = trial(source, run["image"], arm, args.rounds, folder, observer_image)
+        row["configuration"] = label
+        row["server_image"] = run["image"]
+        response = (row["response_digest"], row["total_requests"])
+        if rows and response != (rows[0]["response_digest"], rows[0]["total_requests"]):
+            raise ValueError(f"{folder.name}: responses or request counts differ across configurations")
         if arm != "baseline":
-            row["process_summaries"] = verify_summaries(folder, row, profile["profile_id"])
+            row["process_summaries"] = verify_summaries(folder, row, run["profile_id"])
         rows.append(row)
         print(f"{folder.name}: {row['total_requests']} checked requests, "
               f"{row['server_peak_bytes'] / 2**20:.2f} MiB server peak", flush=True)
-    report = {"profile_id": profile["profile_id"], "rounds": args.rounds, "runs_per_arm": args.runs,
+    report = {"profile_id": metadata[release]["profile_id"], "observer_image": observer_image,
+              "rounds": args.rounds, "runs_per_arm": args.runs,
               "prefork_warmup": args.prefork_warmup, "runs": rows}
+    if args.compare_rehearsal:
+        report["comparison_profile_id"] = metadata[candidate]["profile_id"]
     (output / "cluster-report.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
