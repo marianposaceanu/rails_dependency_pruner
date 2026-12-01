@@ -694,14 +694,20 @@ module RailsDependencyPruner
             around_perform { |_job, block| EarlyBoot.with_phase("job", &block) }
           end
         end
+        if EarlyBoot.warm_router?
+          config.after_routes_loaded { ::Rails.application.routes.router.eager_load! }
+        end
         config.after_initialize { |app| EarlyBoot.boot_finished!(app) }
       end
       const_set(:PhaseRailtie, railtie)
     end
 
+    def warm_router?
+      @warm_router && blocking?
+    end
+
     def boot_finished!(app = nil)
       if app && blocking?
-        app.routes.router.eager_load! if @warm_router
         if @static_file_paths.any? && app.config.public_file_server.enabled
           require_relative "static_file_paths"
           StaticFilePaths.install!(app.paths["public"].first, @static_file_paths)

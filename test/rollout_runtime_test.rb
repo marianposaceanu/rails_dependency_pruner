@@ -74,6 +74,24 @@ class RolloutRuntimeTest < Minitest::Test
     assert_equal [true, false, "request/job"], JSON.parse(stdout.lines.last)
   end
 
+  def test_the_final_route_matcher_is_warm_before_the_first_production_request
+    @profile.payload.merge!(deployment_context(@app, rails_env: "production"))
+    @profile.payload.fetch("extreme_boot")["warm_router"] = true
+    RailsDependencyPruner::ProfileSchema.set_profile_id(@profile.payload, @profile.digest)
+    @profile.write(@profile_path)
+    script = <<~RUBY_SCRIPT
+      require_relative "config/application"
+      Rails.application.initialize!
+      drawn_routes = Rails.application.routes.router.routes
+      puts JSON.generate(!drawn_routes.instance_variable_get(:@simulator).nil?)
+    RUBY_SCRIPT
+    { "canary" => true, "shadow" => false }.each do |mode, warmed|
+      stdout, error, status = run_app(mode, rails_env: "production", script: script)
+      assert status.success?, error
+      assert_equal warmed, JSON.parse(stdout.lines.last)
+    end
+  end
+
   def test_pinned_canary_omits_framework_and_tracks_nested_job_phase
     assert_equal [false, true, "request/job"], probe("canary")
   end
@@ -142,7 +160,7 @@ class RolloutRuntimeTest < Minitest::Test
     JSON.parse(stdout.lines.last)
   end
 
-  def run_app(mode, rollback: false, rails_env: "test")
+  def run_app(mode, rollback: false, rails_env: "test", script: nil)
     env = {
       "RAILS_ENV" => rails_env,
       "RAILS_DEPENDENCY_PRUNER_EARLY" => "1",
@@ -153,7 +171,7 @@ class RolloutRuntimeTest < Minitest::Test
       "RAILS_DEPENDENCY_PRUNER_DISABLE" => rollback ? "1" : nil,
       "BUNDLE_GEMFILE" => ENV.fetch("BUNDLE_GEMFILE", File.expand_path("../Gemfile", __dir__))
     }
-    script = <<~'RUBY_SCRIPT'
+    script ||= <<~'RUBY_SCRIPT'
       require_relative "config/application"
       Rails.application.initialize!
       require "rack/mock"
