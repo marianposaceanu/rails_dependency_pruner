@@ -8229,6 +8229,19 @@ class RailsDependencyPrunerTest < Minitest::Test
     end
   end
 
+  def test_early_boot_preserves_unknown_and_mixed_require_path_ownership
+    require "rails_dependency_pruner/early_boot"
+    owners = [["kept", "actionpack"], ["mixed", "actiontext"], ["mixed", "actionpack"], ["blank", nil]]
+    pruning = {
+      "disabled_require_paths" => %w[unknown kept mixed blank],
+      "disabled_frameworks" => ["actiontext"],
+      "disabled_require_path_provenance" => owners.map { |path, component| { "require_path" => path, "component" => component } },
+    }
+    assert_equal %w[unknown mixed blank], RailsDependencyPruner::EarlyBoot.early_boot_require_paths("pruning" => pruning)
+    pruning["disabled_frameworks"] = []
+    assert_equal %w[unknown blank], RailsDependencyPruner::EarlyBoot.early_boot_require_paths("pruning" => pruning)
+  end
+
   def test_early_boot_prune_mode_blocks_disabled_railtie
     Dir.mktmpdir("rails_dependency_pruner_early_railtie_blocking") do |dir|
       profile_path = File.join(dir, "profile.json")

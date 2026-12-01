@@ -744,17 +744,13 @@ module RailsDependencyPruner
       return paths if provenance.empty?
 
       pruned_frameworks = Array(payload.dig("boot_plan", "pruned_frameworks") || payload.dig("pruning", "disabled_frameworks")).map(&:to_s).to_set
-      provenance_by_path = provenance.group_by { |entry| entry["require_path"].to_s }
-
-      paths.select do |path|
-        entries = provenance_by_path[path.to_s]
-        next true if entries.nil? || entries.empty?
-
-        entries.any? do |entry|
-          component = entry["component"].to_s
-          component.empty? || pruned_frameworks.include?(component)
-        end
+      eligible_by_path = {}
+      provenance.each do |entry|
+        component = entry["component"].to_s
+        eligible_by_path[entry["require_path"].to_s] ||= component.empty? || pruned_frameworks.include?(component)
       end
+
+      paths.select { |path| eligible_by_path.fetch(path.to_s, true) }
     end
 
     def normalize(path)
