@@ -4,7 +4,7 @@ Find out how much memory your Rails app can save by loading less code at boot, a
 
 **Requires Ruby 4.x and Rails 8.x.** CI covers Rails 8.0 and 8.1. [Version support](docs/rails-version-support.md)
 
-[How each optimization works](#how-each-optimization-works) · [The 100 MB experiment](#can-it-run-in-100-mb) · [Try it on your app](#try-it-on-your-app)
+[What shipped and why](#what-shipped-and-why) · [The 100 MB experiment](#can-it-run-in-100-mb) · [How each optimization works](#how-each-optimization-works) · [Try it on your app](#try-it-on-your-app)
 
 ## Is it ready for production?
 
@@ -26,11 +26,51 @@ In the v0.5.0 rehearsal, an isolated production Rails app used **14.24 MiB less 
 
 Five fresh processes per side used Ruby 4.0.10, Rails 8.1.4.1 and the same GC settings on Linux arm64. All reviewed responses, jobs, tasks, rollout and restart rollback passed. [Release measurements and commands](docs/research/release-0.5.0.md)
 
+## What shipped and why?
+
+| Decision | Change | What the comparison showed |
+| --- | --- | --- |
+| **Shipped** | Defer eager loading, warm Active Record and routing, reuse static filenames, and precompile bytecode | Together these options saved 14.24 MiB after the rehearsed workload. The first request took longer. [Release comparison](docs/research/release-0.5.0.md) |
+| **Shipped** | Fix deferred Action Mailbox loading in v0.5.1 | A caller can now load Action Mailbox first and immediately parse mail. Both boot orders also passed a real delivery check. [Boot-order tests and delivery rehearsal](docs/research/action-mailbox-first-use.md) |
+| **Custom image** | Load Rails source parsers and SQLite schema helpers on first use | With on-demand syntax lexers already in place, deferring the three Rails parsers saved another 3.80 MiB. Deferring SQLite helpers saved a further 0.54 MiB in a separate paired test. [Parser comparison](docs/research/on-demand-lexers-and-parsers.md) · [SQLite comparison](docs/research/rails-worker-replacement.md) |
+| **Deployment experiment** | Warm Puma's master before it forks | Median peak server memory fell another 13.67 MiB. Warm p99 latency rose from 30.19 to 31.33 ms. [Pre-fork comparison](docs/research/production-puma-0.5.0.md#preparing-the-master-before-fork) |
+| **Set aside** | Compile Rails' template-path helper with Spinel | The native code handled 468 calls, but RSS increased in all 12 paired comparisons. [Native and Ruby controls](docs/research/spinel-template-path.md) |
+| **Set aside** | Reserve string capacity before rendering an Action View template | Temporary storage fell about 1.9 KiB per request. The largest busy process still used about 104.5 MiB. [Steady traffic and worker replacement](docs/research/action-view-render-buffers.md) |
+
+We used two kinds of runs to make these decisions. The release and Puma verifiers replay the same reviewed workload on a control and a candidate. The Ruby heap readers analyze a separate run to explain what happened. [Release verifier](script/verify_app_release) · [Puma verifier](script/verify_puma_peak) · [Warm-worker heap reader](script/summarize_warm_worker_heap)
+
+```text
+Same app, bundle and requests
+  |
+  +-- Fresh processes --> compare RSS, latency and checked responses
+  |                       replace a busy Puma worker --> check its RSS again
+  |
+  +-- Diagnostic replays in separate workers
+        +-- Rails events --> count renders and record instantiations
+        +-- Weak references --> check which sampled objects survive GC
+        +-- Heap dumps --> follow references to the data still in memory
+```
+
+Linux measured resident pages and peak server memory during ordinary traffic. In the diagnostic runs, Rails notifications counted renders and record instantiations. CRuby heap dumps showed which objects still owned data after collection. This distinction mattered for Action View, where smaller temporary strings barely moved worker RSS. [Puma measurement method](docs/research/production-puma-0.5.0.md) · [Rails events and heap analysis](docs/research/warm-worker-retention.md) · [Research index](docs/research/README.md)
+
 ## Can it run in 100 MB?
 
 **The best tested custom image finished the single-process workload at 98.03 MB (93.49 MiB). A busy Puma worker still exceeded 100 MB.** Here 100 MB means 100,000,000 bytes. We measured RSS after 83 requests, two jobs, tasks and a full GC. The released profile with stock dependencies and the same allocator, heap and YJIT settings used **112.96 MiB**. [Rails-only follow-up](docs/research/rails-worker-replacement.md) · [Ruby and allocator settings](docs/research/100mb-rss.md)
 
-The earlier custom image reached **94.14 MiB** by loading fewer syntax lexers and deferring three Rails features that use Prism. Loading the full lexer catalogue and the Ruby template parser brought that process back to **113.36 MiB**. The follow-up changed only Active Record's SQLite adapter and shared adapter helpers. Across **82,440 checked HTTP requests** with worker replacement, the largest process went from **103.78 to 103.17 MiB**. [Cold-feature costs](docs/research/on-demand-lexers-and-parsers.md#what-happens-on-the-first-cold-request) · [Worker replacement measurements](docs/research/rails-worker-replacement.md#what-happens-when-puma-replaces-a-worker)
+```text
+Custom image with on-demand lexers and Rails parsers
+  |
+  +-- Cold-feature test, six pairs
+  |     after the reviewed workload .................  94.40 MiB
+  |     after loading the full lexer catalogue ...... 108.06 MiB
+  |     after also loading the Ruby template parser . 113.36 MiB
+  |
+  +-- Add SQLite schema deferral, separate rehearsals
+        after the reviewed workload and full GC .....  93.49 MiB
+        after worker replacement, highest process RSS   103.17 MiB
+```
+
+Loading a cold feature can erase the headroom from a smaller boot. Concurrent traffic can also push a worker past 100 MB even when the single-process rehearsal fits. In the replacement comparison, deferring the SQLite helpers moved the largest process from **103.78 to 103.17 MiB** across 82,440 checked requests. [Cold-feature costs](docs/research/on-demand-lexers-and-parsers.md#what-happens-on-the-first-cold-request) · [Worker replacement measurements](docs/research/rails-worker-replacement.md#what-happens-when-puma-replaces-a-worker)
 
 Repeating the same eight requests grew median worker RSS from **93.14 MiB at response 32 to 101.64 MiB at response 2,048**. Did Rails keep the records or HTML buffers? In a separate replay, GC collected all **512 sampled records and 512 sampled render buffers** by response 512. Each worker's compiled templates and the data reachable exclusively through them occupied about **23 KiB**. [What stayed in memory across 71,694 checked requests](docs/research/warm-worker-retention.md)
 
@@ -50,7 +90,7 @@ The coverage manifest describes the behavior you expect to preserve. Runtime evi
 
 ## How each optimization works
 
-The first five options ran together in the v0.5.0 rehearsal. Add the switches you want to measure to `rails-dependency-pruner plan`. Router warmup and filename reuse both require a plan that retains Action Pack. [Full release comparison](docs/research/release-0.5.0.md) · [ASCII diagram reference](https://asciidiagrams.github.io/)
+The first five options ran together in the v0.5.0 rehearsal. Add the switches you want to measure to `rails-dependency-pruner plan`. Router warmup and filename reuse both require a plan that retains Action Pack. [Full release comparison](docs/research/release-0.5.0.md)
 
 ### Load application classes on first use
 
@@ -198,7 +238,7 @@ Ruby applied the heap growth factor of 1.1 in both variants. It ignored the requ
 </details>
 
 <details>
-<summary>Experiment with Ruby heap preparation before Puma forks</summary>
+<summary>Deployment experiment · Prepare the Ruby heap before Puma forks</summary>
 
 ```text
 Master preloads Rails --> Process.warmup --> fork two workers --> serve HTTP
@@ -211,7 +251,7 @@ In the longer two-worker runs, adding this Puma hook to the approved profile sav
 </details>
 
 <details>
-<summary>Reduce server memory with YJIT and allocator settings</summary>
+<summary>Deployment experiment · Tune YJIT and the allocator</summary>
 
 ```text
 YJIT on  --> compile hot Ruby code --> keep machine code in memory
@@ -226,7 +266,7 @@ These are release-image settings. With jemalloc and the Ruby heap settings held 
 </details>
 
 <details>
-<summary>Load syntax lexers on demand in a custom image</summary>
+<summary>Custom image · Load syntax lexers on demand</summary>
 
 ```text
 Boot                    load Ruby, plain text and four prerequisite files
@@ -239,7 +279,7 @@ Rouge 5.1.0 normally loads **237 lexer files** at boot. The experimental image s
 </details>
 
 <details>
-<summary>Load Rails source parsers only when a feature uses them</summary>
+<summary>Custom image · Load Rails source parsers on first use</summary>
 
 ```text
 Boot             register loaders for three Rails features
@@ -253,7 +293,7 @@ Rails 8.1.4.1 required Prism at boot through all three features. Deferring them 
 </details>
 
 <details>
-<summary>Compile an isolated Rails method with Spinel</summary>
+<summary>Set aside · Compile a Rails template-path helper with Spinel</summary>
 
 ```text
 Build    Rails template-path method --> Spinel --> native extension
@@ -267,7 +307,7 @@ The method builds names such as `items/_card`. In a traced workload, 468 calls u
 </details>
 
 <details>
-<summary>Load Active Record's SQLite schema helpers on first use</summary>
+<summary>Custom image · Load Active Record's SQLite schema helpers on first use</summary>
 
 ```text
 Open SQLite connection --> register autoloads
@@ -281,7 +321,7 @@ In the Rails 8.1.4.1 experimental image, seven helper files stayed unloaded thro
 </details>
 
 <details>
-<summary>Share selected Active Record model code across Puma workers</summary>
+<summary>Deployment experiment · Share Active Record model code across Puma workers</summary>
 
 ```text
 Master     load two reviewed models --> optionally generate attribute methods
@@ -294,7 +334,7 @@ In nine fresh Puma clusters, loading the two classes before fork reduced median 
 </details>
 
 <details>
-<summary>Size Action View buffers from recent renders</summary>
+<summary>Set aside · Size Action View buffers from recent renders</summary>
 
 ```text
 Two similar renders of a template --> remember their approximate size
@@ -306,7 +346,7 @@ In an experimental Rails image the size hint fired on 17 of 39 template renders 
 </details>
 
 <details>
-<summary>Two smaller Rails loading experiments</summary>
+<summary>Set aside · Defer date selectors and route inspection</summary>
 
 ```text
 Date helpers        format a duration --> keep selector unloaded
@@ -396,6 +436,8 @@ Rehearse the disable-and-restart step during the canary. Approval binds the prof
 ## Reference
 
 The [research index](docs/research/README.md) links the experiments, measurements and primary sources behind the available options.
+
+The decision table uses a repeated label and puts the outcome first, following Shreya Shankar's guidance on making related entries easy to scan. The diagrams use branching paths and aligned comparisons from the ASCII Diagrams catalogue to show where work happens. [Five Principles for Generating Readable AI Text in Bulk](https://fsdatalab.github.io/blog/agent-text-at-scale/) · [ASCII Diagrams](https://asciidiagrams.github.io/)
 
 Run `bundle exec rails-dependency-pruner --help` for the full command list.
 

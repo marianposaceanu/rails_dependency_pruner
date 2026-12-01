@@ -25,3 +25,15 @@ Each experiment names its control, Ruby and Rails versions, workload and sample 
 | Does preloading the route matcher help a two-worker Puma cluster? | [First request, startup and shared memory](ruby-performance.md#what-changes-in-a-real-puma-cluster) · [Cluster samples](route-warmup-clusters.md) |
 | What did the other Ruby experiments show? | [Compiled code, heap pools and YJIT](ruby-performance.md#2-separate-code-that-was-parsed-loaded-and-executed) · [Single-process samples](route-warmup-processes.md) |
 | What does the complete release save compared with ordinary Rails? | [v0.5.0 results, samples and reproduction](release-0.5.0.md) · [Earlier release benchmarks](../real-app-benchmark.md) |
+
+## Run the research tools
+
+All five tools below run from a repository checkout with Ruby 4.x. The Linux rehearsals also use Docker and a local image containing your application's bundle. Keep raw heap dumps and workload inputs private.
+
+| To answer this question | Run this tool |
+| --- | --- |
+| Does my profile pass the workload and roll back cleanly? | [verify_app_release](../../script/verify_app_release) prepares the app and records the approved release. |
+| What does that release cost under concurrent requests or worker replacement? | [verify_puma_peak](../../script/verify_puma_peak) takes the rehearsal directory and measures fresh Puma clusters. |
+| Which large objects survived, and what refers to them? | [summarize_worker_heap](../../script/summarize_worker_heap) reads a CRuby JSONL heap dump and follows the largest traced objects. |
+| How much data is reachable only through records, templates or buffers? | [summarize_warm_worker_heap](../../script/summarize_warm_worker_heap) follows the reference graph from the recorded roots. |
+| How much generated code came from Active Support delegation? | [delegation_heap.rb](../../script/rails_feature_loading/delegation_heap.rb) counts instruction sequences and their declaration frameworks for the pinned Rails 8.1.4.1 experiment. |
