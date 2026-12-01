@@ -4,6 +4,7 @@ Each experiment names its control, Ruby and Rails versions, workload and sample 
 
 | Question | Where to start |
 | --- | --- |
+| What improved when the release warmed routes and reused static filenames? | [v0.3.0 versus v0.2.1](reviewed-request-paths.md) · [All 12 process samples](request-path-samples.md) |
 | Which Ruby objects should I remove to reduce process memory? | [Object lifetime, GC and resident pages](object-lifetime-and-rss.md) |
 | What caused the first request to slow down after deferring eager loading? | [Tracing Rails route construction](ruby-performance.md#1-find-the-cold-work-then-decide-when-to-do-it) |
 | Does preloading the route matcher help a two-worker Puma cluster? | [First request, startup and shared memory](ruby-performance.md#what-changes-in-a-real-puma-cluster) · [Cluster samples](route-warmup-clusters.md) |

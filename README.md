@@ -78,6 +78,11 @@ bundle exec rails-dependency-pruner plan --app . \
 
 The plan is written to `config/rails_dependency_pruner_profile.json`. To inspect a decision, run `bundle exec rails-dependency-pruner explain ActiveStorage --profile config/rails_dependency_pruner_profile.json`.
 
+For an app that retains Action Pack, two optional `plan` flags address different costs.
+
+- `--warm-router` builds the Rails route matcher when routes have been drawn. This moves work ahead of the first production request.
+- `--cache-static-paths` reuses filenames for reviewed GET and HEAD paths when Rails serves public files. It checks each path on disk every time. On one app the option saved about 20 allocations per warmed request. [Paired measurement and tradeoffs](docs/research/reviewed-request-paths.md)
+
 ### 3. Measure the same requests with and without the profile
 
 ```sh
@@ -114,7 +119,7 @@ Rehearse the disable-and-restart step during the canary. Approval binds the prof
 
 ## Reference
 
-For measured experiments beyond the released profile, see [Ruby performance research](docs/research/ruby-performance.md).
+The [research index](docs/research/README.md) links the experiments, measurements and primary sources behind the available options.
 
 Run `bundle exec rails-dependency-pruner --help` for the full command list.
 
