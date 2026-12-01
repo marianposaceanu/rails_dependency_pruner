@@ -66,12 +66,14 @@ module RailsDependencyPruner
       end
 
       def material_files
-        @material_files ||= (
-          MATERIAL_PATHS.map { |path| app_root.join(path) } +
-            [app_root, *SourceDigest.local_component_roots(app_root)].flat_map do |root|
-              MATERIAL_GLOBS.flat_map { |pattern| root.glob(pattern) }
-            end
-        ).uniq.select(&:file?).reject { |path| ignored_path?(path) }.sort
+        roots = [app_root, *SourceDigest.local_component_roots(app_root)]
+        paths = MATERIAL_PATHS.map { |path| File.join(app_root, path) }
+        roots.each do |root|
+          MATERIAL_GLOBS.each do |pattern|
+            paths.concat(Dir.glob(File.join(root, pattern)))
+          end
+        end
+        paths.uniq
       end
 
       def routes_files
@@ -87,13 +89,6 @@ module RailsDependencyPruner
           %w[config/application.rb config/boot.rb config/environment.rb].map { |path| app_root.join(path) } +
             Pathname.glob(app_root.join("config/environments/*.rb").to_s)
         ).uniq.select(&:file?).sort
-      end
-
-      def ignored_path?(path)
-        relative = path.relative_path_from(app_root).to_s
-        relative.start_with?("tmp/") ||
-          relative.start_with?("vendor/bundle/") ||
-          relative.start_with?("node_modules/")
       end
   end
 end
