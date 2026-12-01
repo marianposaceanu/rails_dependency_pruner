@@ -6,6 +6,12 @@ Find out how much memory your Rails app can save by loading less code at boot, a
 
 [How each optimization works](#how-each-optimization-works) · [Try it on your app](#try-it-on-your-app)
 
+## Is it ready for production?
+
+**Start with a small live canary after your app passes its own rehearsal.** The released v0.5.0 profile served 35,913 synthetic HTTP requests in nine two-worker Puma clusters with zero unexpected events. On the longer runs, median peak server memory fell from **404.88 to 376.14 MiB** and warm p99 latency rose from **28.37 to 30.19 ms**. [Peak memory, latency and all nine comparisons](docs/research/production-puma-0.5.0.md)
+
+Before a wider rollout, check real traffic against your latency budget, exercise background queues and external deliveries, and measure memory while old and new workers overlap. Rehearse restoring ordinary Rails with `RAILS_DEPENDENCY_PRUNER_DISABLE=1` and a restart of every web and worker process. [Production checklist](docs/production-readiness.md) · [Canary and rollback](docs/rollout.md)
+
 ## What did it save on a real app?
 
 In the v0.5.0 rehearsal, an isolated production Rails app used **14.24 MiB less resident memory (RSS) per process** after a full garbage collection (GC) and allocated **532,324 fewer objects**. It kept every Rails framework. The savings came from how it loaded code and handled requests.
@@ -18,7 +24,7 @@ In the v0.5.0 rehearsal, an isolated production Rails app used **14.24 MiB less 
 | First request in a separate request-only run | **1.25 ms** | 3.32 ms |
 | Warm p95 in that run | 13.46 ms | **11.54 ms** |
 
-Five fresh processes per side used Ruby 4.0.10, Rails 8.1.4.1 and the same GC settings on Linux arm64. All reviewed responses, jobs, tasks, rollout and restart rollback passed. This supports a controlled canary for this app. Live traffic, external delivery and worker memory at peak concurrency still need app-specific verification. [Release measurements and commands](docs/research/release-0.5.0.md) · [Two-worker Puma measurements on an earlier profile](docs/research/ruby-performance.md#what-changes-in-a-real-puma-cluster)
+Five fresh processes per side used Ruby 4.0.10, Rails 8.1.4.1 and the same GC settings on Linux arm64. All reviewed responses, jobs, tasks, rollout and restart rollback passed. [Release measurements and commands](docs/research/release-0.5.0.md)
 
 ## How it works
 
@@ -180,6 +186,19 @@ Tighter heap growth --> fewer spare slots
 ```
 
 The rehearsal set Ruby's heap growth factor to 1.1 and its free-slot goal ratio to 0.18 in **both** variants. In an earlier tuning experiment, the profiled process used 6.51 MiB less RSS and ran six more collections than with the image defaults. [Heap settings and measurements](docs/research/ruby-performance.md#4-tune-gc-using-pool-pressure-and-a-memory-budget)
+
+</details>
+
+<details>
+<summary>Experiment with Ruby heap preparation before Puma forks</summary>
+
+```text
+Master preloads Rails --> Process.warmup --> fork two workers --> serve HTTP
+                             |                      |
+                       prepare Ruby heap      inherit master pages
+```
+
+In the longer two-worker runs, adding this Puma hook to the approved profile saved a further **13.67 MiB** of median peak memory. Warm p99 went from **30.19 to 31.33 ms**. The cluster verifier can run this experiment against your release. [Pre-fork warmup measurements and command](docs/research/production-puma-0.5.0.md#preparing-the-master-before-fork)
 
 </details>
 

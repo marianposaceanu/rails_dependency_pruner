@@ -1,8 +1,12 @@
-# production readiness
+# Production readiness
 
 Production use is app-specific. Build a deterministic profile, prove it against
 coverage and runtime evidence, measure it, then ship only a reviewed patch.
-Rails and app-shape support is tracked in `rails-version-support.md`.
+CI exercises Ruby 4.0 with Rails 8.0 and 8.1. [Version and app-shape support](rails-version-support.md)
+
+**v0.5.0 has enough evidence for a small live canary after the target app passes rehearsal.** In an isolated two-worker deployment the released profile served 35,913 synthetic requests with zero unexpected events. The longer runs saved 7.10% of peak server memory and added 1.82 ms to warm p99 latency. [Release rehearsal](research/release-0.5.0.md) · [Server memory peaks and latency](research/production-puma-0.5.0.md)
+
+Before expanding the canary, compare first-request and p95/p99 latency with ordinary Rails under the app's live traffic. Measure memory at the deployed limit while workers are replaced, exercise queue polling and external deliveries, and rehearse a disable-and-restart rollback for both web and background workers. The original approval used an app-specific minimum of 83 synthetic requests. The usual minimum is one hour or 10,000 requests. [Canary evidence and thresholds](research/release-0.5.0.md#what-the-canary-approval-covers)
 
 ## flow
 
