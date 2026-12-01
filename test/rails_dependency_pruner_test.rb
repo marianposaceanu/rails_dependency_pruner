@@ -7872,6 +7872,31 @@ class RailsDependencyPrunerTest < Minitest::Test
     end
   end
 
+  def test_normal_production_boot_leaves_pruning_disabled
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "config"))
+      File.write(File.join(dir, "config/rails_dependency_pruner_profile.json"), '{"mode":"boot_prune"}')
+      stdout, stderr, status = Open3.capture3(
+        { "RAILS_ENV" => "production", "RAILS_DEPENDENCY_PRUNER_ENABLED" => nil, "RAILS_DEPENDENCY_PRUNER_EARLY" => nil },
+        RUBY, "-I#{ROOT.join("lib")}", "-e", <<~RUBY, chdir: dir
+          require "rails"
+          require "action_controller/railtie"
+          require "rails_dependency_pruner"
+          class SampleApplication < Rails::Application
+            config.root = Dir.pwd
+            config.eager_load = true
+            config.secret_key_base = "a" * 64
+            config.logger = Logger.new(File::NULL)
+          end
+          SampleApplication.initialize!
+          puts $LOADED_FEATURES.grep(%r{/rails_dependency_pruner/(early_boot|runtime_recorder)\.rb})
+        RUBY
+      )
+      assert status.success?, stderr
+      assert_empty stdout
+    end
+  end
+
   def test_engine_installs_guards_from_profile
     Dir.mktmpdir("rails_dependency_pruner_engine") do |dir|
       profile_path = File.join(dir, "profile.json")
@@ -8354,9 +8379,9 @@ class RailsDependencyPrunerTest < Minitest::Test
           require "json"
           require "rails_dependency_pruner/early_boot"
 
-          before = Object.const_defined?(:Faker, false)
+          before = (Object.const_defined?(:Faker, false) && !Object.autoload?(:Faker))
           name = Faker::Name.name
-          after = Object.const_defined?(:Faker, false)
+          after = (Object.const_defined?(:Faker, false) && !Object.autoload?(:Faker))
 
           puts JSON.generate(
             "before" => before,
@@ -8421,7 +8446,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           end
 
           puts JSON.generate(
-            "faker_defined" => Object.const_defined?(:Faker, false),
+            "faker_defined" => (Object.const_defined?(:Faker, false) && !Object.autoload?(:Faker)),
             "faker_loaded" => $LOADED_FEATURES.any? { |feature| feature.end_with?("/faker.rb") },
           )
         RUBY
@@ -8478,15 +8503,15 @@ class RailsDependencyPrunerTest < Minitest::Test
           end
 
           nested_error = begin
-            Reports.resolve
+            Reports::Faker
             nil
           rescue NameError => error
             error.name.to_s
           end
 
-          top_level_before = Object.const_defined?(:Faker, false)
-          top_level_value = Faker
-          top_level_after = Object.const_defined?(:Faker, false)
+          top_level_before = (Object.const_defined?(:Faker, false) && !Object.autoload?(:Faker))
+          top_level_value = Reports.resolve
+          top_level_after = (Object.const_defined?(:Faker, false) && !Object.autoload?(:Faker))
 
           puts JSON.generate(
             "nested_error" => nested_error,
@@ -8801,9 +8826,9 @@ class RailsDependencyPrunerTest < Minitest::Test
             require "json"
             require "rails_dependency_pruner/early_boot"
 
-            before = Object.const_defined?(:Sentry, false)
+            before = (Object.const_defined?(:Sentry, false) && !Object.autoload?(:Sentry))
             initialized = Sentry.initialized?
-            after = Object.const_defined?(:Sentry, false)
+            after = (Object.const_defined?(:Sentry, false) && !Object.autoload?(:Sentry))
 
             puts JSON.generate(
               "before" => before,
@@ -8931,9 +8956,9 @@ class RailsDependencyPrunerTest < Minitest::Test
           analyzer = ActiveStorage::Analyzer::ImageAnalyzer::Vips
           analyzer_accepts = analyzer.accept?(Object.new)
           analyzer_file_loaded = Object.const_defined?(:VIPS_ANALYZER_FILE_LOADED, false)
-          vips_before = Object.const_defined?(:Vips, false)
+          vips_before = (Object.const_defined?(:Vips, false) && !Object.autoload?(:Vips))
           image_class = Vips::Image
-          vips_after = Object.const_defined?(:Vips, false)
+          vips_after = (Object.const_defined?(:Vips, false) && !Object.autoload?(:Vips))
 
           puts JSON.generate(
             "analyzer_class" => analyzer.name,

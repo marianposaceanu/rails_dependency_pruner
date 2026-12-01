@@ -165,6 +165,7 @@ module RailsDependencyPruner
             risk: "high",
             description: "Remove #{railtie} from the app boot plan",
             source: "pruning.disabled_railties",
+            expected_events: [{ "phase" => "boot", "action" => "pruned_railtie", "path" => railtie }],
           )
         end
 

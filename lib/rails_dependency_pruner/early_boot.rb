@@ -103,41 +103,93 @@ module RailsDependencyPruner
       disabled: ENV["RAILS_DEPENDENCY_PRUNER_DISABLE"] == "1"
     )
       return false if disabled || @installed
-      return false unless File.exist?(profile_path)
+      boot_file = caller_locations.filter_map(&:absolute_path).find { |path| path.end_with?("/config/boot.rb") }
+      @app_root = boot_file ? File.expand_path("../..", boot_file) : Dir.pwd
+      @application_config = File.join(@app_root, "config/application.rb")
+      profile_path = File.expand_path(profile_path, @app_root)
+      if !File.file?(profile_path)
+        raise UnsafeProfileError, "Missing profile: #{profile_path}" if SAFETY_MODES.include?(mode)
+        return false
+      end
 
-      payload = JSON.parse(File.read(profile_path))
-      @mode = (mode || payload["mode"] || "shadow").to_s
-      return false unless MODES.include?(@mode)
+      payload = JSON.parse(File.read(profile_path), freeze: true)
+      rails_env = ENV["RAILS_ENV"] || ENV["RACK_ENV"]
+      default_mode = rails_env == "production" ? "shadow" : payload["mode"]
+      @mode = (mode || default_mode || "shadow").to_s
+      if !MODES.include?(@mode)
+        raise UnsafeProfileError, "Unknown early boot mode: #{@mode}" if mode
+        return false
+      end
       validate_profile_safety!(payload, expected_profile_id: expected_profile_id)
 
       @profile_id = profile_id(payload)
       @disabled_require_paths = disabled_require_paths(payload)
+      @planned_railties = Array(payload.dig("pruning", "disabled_railties")).to_set
       @skipped_require_paths = skipped_require_paths(payload)
       @lazy_require_paths = lazy_require_paths(payload)
+      # Absolute features from Zeitwerk or Bootsnap must be matched by suffix.
+      # Index the configured suffixes once instead of scanning the entire profile
+      # and building two strings for every disabled feature on every require.
+      @suffixes = {}.compare_by_identity
+      [@planned_railties, @disabled_require_paths, @skipped_require_paths, @lazy_require_paths].each do |paths|
+        by_filename = {}
+        paths.each do |feature|
+          [feature, "#{feature}.rb"].each do |name|
+            (by_filename[File.basename(name)] ||= []) << ["/#{name}", feature]
+          end
+        end
+        @suffixes[paths] = by_filename
+      end
       @lazy_gems = lazy_gems(payload)
       @loading_lazy_require_paths = Set.new
       @loaded_lazy_require_paths = Set.new
-      @loaded_lazy_gems = Set.new
-      @attempted_lazy_constants = Set.new
       @disable_eager_load = payload.dig("extreme_boot", "disable_eager_load") == true
       @config_namespace_stubs = config_namespace_stubs(payload)
       @lazy_constant_policies = lazy_constant_policies(payload)
       @expected_events = expected_events(payload)
       @unexpected_event_policy = unexpected_event_policy(payload)
       @memory_policy = memory_policy(payload)
-      @events = []
+      @max_event_samples = Integer(ENV.fetch("RAILS_DEPENDENCY_PRUNER_MAX_EVENT_SAMPLES", "1024"), 10)
+      raise ArgumentError, "MAX_EVENT_SAMPLES must be nonnegative" if @max_event_samples.negative?
+      @initial_pid = Process.pid
+      reset_process_telemetry!
       @output_path = output_path
       @event_log_path = ENV["RAILS_DEPENDENCY_PRUNER_EVENT_LOG"]
       @event_log_stderr = ENV["RAILS_DEPENDENCY_PRUNER_EVENT_STDERR"] == "1"
-      install_shadow_hooks!
-      install_bundler_require_filter!
-      install_lazy_gem_stubs!
-      install_lazy_gem_constant_loader!
+      intercept_loads = [@disabled_require_paths, @skipped_require_paths, @lazy_require_paths, @lazy_gems].any?(&:any?)
+      if intercept_loads
+        install_shadow_hooks!
+      else
+        require "active_support/lazy_load_hooks"
+        ActiveSupport.on_load(:before_configuration) do
+          EarlyBoot.install_phase_railtie!
+          EarlyBoot.install_rails_extreme_hooks!
+        end
+      end
+      if blocking?
+        install_bundler_require_filter!
+        install_lazy_gem_stubs!
+        install_lazy_gem_constant_loader!
+      end
+      install_phase_railtie! if defined?(::Rails::Railtie)
       at_exit { write! } if @output_path
       @installed = true
     end
 
     def skip_require(path, caller_location, operation: "require")
+      if operation == "require" && planned_railtie?(path, caller_location)
+        feature = matched_path(path, @planned_railties)
+        record_event({
+          "path" => path.to_s,
+          "matched_path" => feature,
+          "operation" => operation,
+          "caller_path" => caller_location&.path,
+          "caller_line" => caller_location&.lineno,
+          "action" => blocking? ? "pruned_railtie" : "would_prune_railtie",
+          "transform_id" => "prune_railtie:#{feature}",
+        })
+        return blocking?
+      end
       return true if stub_lazy_gem_require(path, caller_location, operation: operation)
 
       lazy_path = matched_lazy_path(path, caller_location: caller_location)
@@ -197,6 +249,7 @@ module RailsDependencyPruner
     def shadow_require(path, caller_location, operation: "require")
       matched_path = matched_disabled_path(path, caller_location: caller_location)
       return unless matched_path
+      return if operation == "require" && planned_railtie?(path, caller_location)
 
       event = {
         "path" => path.to_s,
@@ -211,6 +264,30 @@ module RailsDependencyPruner
       record_event(event, enforce: false)
 
       raise DisabledRequireError, "#{path} is disabled by rails_dependency_pruner early boot" if blocking?
+    end
+
+    # Only the application's declarative Rails boot requires may be omitted. A
+    # later require from a dependency still signals a real dependency on the railtie.
+    def planned_railtie?(path, location)
+      return false unless matched_path(path, @planned_railties)
+      return false unless location
+      return false if current_phase != "boot"
+
+      if require_wrapper?(location.path)
+        location = caller_locations.find { |frame| frame.path != __FILE__ && !require_wrapper?(frame.path) }
+      end
+      return false unless location
+
+      caller_path = location.absolute_path || location.path
+      return true if caller_path == @application_config
+
+      railties = Gem.loaded_specs["railties"]
+      railties && caller_path == File.join(railties.full_gem_path, "lib/rails/all.rb")
+    end
+
+    def require_wrapper?(path)
+      path.include?("/bootsnap/load_path_cache/core_ext/kernel_require") ||
+        path.include?("/zeitwerk/core_ext/kernel") || path.include?("rubygems/core_ext/kernel_require")
     end
 
     def disabled_require_path?(path)
@@ -232,7 +309,18 @@ module RailsDependencyPruner
     def matched_path(path, paths, caller_location: nil)
       return if paths.nil? || paths.empty?
 
-      path_variants(path, caller_location: caller_location).each do |candidate|
+      raw = path.to_s
+      filesystem_path = relative_filesystem_path?(raw) || absolute_path?(raw)
+      unless filesystem_path
+        return raw if paths.include?(raw)
+        if raw.end_with?(".rb")
+          without_extension = raw.delete_suffix(".rb")
+          return without_extension if paths.include?(without_extension)
+        end
+        return nil
+      end
+
+      path_variants(raw, caller_location: caller_location).each do |candidate|
         return candidate if paths.include?(candidate)
 
         absolute_match = absolute_path_match(candidate, paths)
@@ -249,17 +337,42 @@ module RailsDependencyPruner
     def write!
       return unless @output_path
 
-      File.write(
-        @output_path,
-        JSON.pretty_generate(
-          "mode" => @mode,
-          "events" => @events,
-          "events_count" => @events.length,
-          "expected_events_count" => @events.count { |event| event["expected"] == true },
-          "unexpected_events_count" => @events.count { |event| event["expected"] == false },
-          "counters" => telemetry_counters,
-        ),
-      )
+      require "tempfile"
+      reset_process_telemetry! if @telemetry_pid != Process.pid
+      samples, counters = @telemetry_lock.synchronize { [@events.dup, @counters.dup] }
+      total = counters.fetch("pruner.event.total", 0)
+      summary = {
+        "mode" => @mode,
+        "profile_id" => @profile_id,
+        "pid" => Process.pid,
+        "events" => samples,
+        "events_count" => total,
+        "events_dropped_from_sample" => total - samples.size,
+        "expected_events_count" => counters.fetch("pruner.event.expected", 0),
+        "unexpected_events_count" => counters.fetch("pruner.event.unexpected", 0),
+        "counters" => telemetry_counters(counters)
+      }
+      destination = summary_path
+      Tempfile.create(".pruner-summary", File.dirname(destination)) do |file|
+        file.write(JSON.pretty_generate(summary))
+        file.close
+        File.rename(file.path, destination)
+      end
+    end
+
+    def summary_path
+      path = @output_path.to_s
+      return path.gsub("%p", Process.pid.to_s) if path.include?("%p")
+      return path if Process.pid == @initial_pid
+
+      "#{path}.#{Process.pid}"
+    end
+
+    def reset_process_telemetry!
+      @events = []
+      @counters = Hash.new(0)
+      @telemetry_lock = Mutex.new
+      @telemetry_pid = Process.pid
     end
 
     def record_event(raw_event, enforce: true)
@@ -270,7 +383,11 @@ module RailsDependencyPruner
       event["transform_id"] ||= transform_id_for_event(event)
       event["event_id"] ||= event_id_for_event(event)
       event["expected"] = expected_event?(event)
-      @events << event
+      reset_process_telemetry! if @telemetry_pid != Process.pid
+      @telemetry_lock.synchronize do
+        @events << event if @events.size < @max_event_samples
+        count_event(event)
+      end
       emit_event(event)
       enforce_event!(event) if enforce
       event
@@ -292,10 +409,7 @@ module RailsDependencyPruner
     def emit_event_log(payload)
       return if @event_log_path.to_s.empty?
 
-      File.open(@event_log_path, "a") do |file|
-        file.write(JSON.generate(payload))
-        file.write("\n")
-      end
+      File.open(@event_log_path, "a") { |file| file.puts(JSON.generate(payload)) }
     end
 
     def telemetry_payload(event)
@@ -319,28 +433,27 @@ module RailsDependencyPruner
       }.compact
     end
 
-    def telemetry_counters
-      counters = Hash.new(0)
+    def count_event(event)
+      @counters["pruner.event.total"] += 1
+      classification = event["expected"] ? "pruner.event.expected" : "pruner.event.unexpected"
+      @counters[classification] += 1
+      case event["action"]
+      when "skipped", "would_skip", "pruned_railtie", "would_prune_railtie"
+        @counters["pruner.event.skipped_require"] += 1
+      when "deferred", "would_defer", "loaded_lazy", "loaded_lazy_gem"
+        @counters["pruner.event.lazy_load"] += 1
+      when "stubbed_lazy_gem_require", "would_stub_lazy_gem_require"
+        @counters["pruner.event.stub_used"] += 1
+      end
+    end
+
+    def telemetry_counters(event_counters = nil)
+      reset_process_telemetry! if @telemetry_pid != Process.pid
+      counters = event_counters || @telemetry_lock.synchronize { @counters.dup }
       counters["pruner.profile.valid"] = @profile_id ? 1 : 0
       counters["pruner.memory.current_rss_kb"] = current_rss_kb
       reference_rss = baseline_reference_rss_kb
       counters["pruner.memory.baseline_reference_rss_kb"] = reference_rss if reference_rss
-
-      Array(@events).each do |event|
-        counters["pruner.event.total"] += 1
-        counters["pruner.event.expected"] += 1 if event["expected"] == true
-        counters["pruner.event.unexpected"] += 1 if event["expected"] == false
-
-        case event["action"].to_s
-        when "skipped", "would_skip"
-          counters["pruner.event.skipped_require"] += 1
-        when "deferred", "would_defer", "loaded_lazy", "loaded_lazy_gem"
-          counters["pruner.event.lazy_load"] += 1
-        when "stubbed_lazy_gem_require", "would_stub_lazy_gem_require"
-          counters["pruner.event.stub_used"] += 1
-        end
-      end
-
       counters.sort.to_h
     end
 
@@ -356,9 +469,10 @@ module RailsDependencyPruner
     end
 
     def current_rss_kb
-      `ps -o rss= -p #{Process.pid}`.to_i
+      require_relative "measurement/memory_probe"
+      Measurement::MemoryProbe.rss_kb
     rescue Errno::ENOENT
-      0
+      nil
     end
 
     def caller_string(event)
@@ -534,8 +648,46 @@ module RailsDependencyPruner
     end
 
     def current_phase
-      phase = ENV["RAILS_DEPENDENCY_PRUNER_PHASE"].to_s
-      phase.empty? ? "boot" : phase
+      Thread.current[:rails_dependency_pruner_phase] || ENV["RAILS_DEPENDENCY_PRUNER_PHASE"] ||
+        (@boot_finished ? "runtime" : "boot")
+    end
+
+    def with_phase(phase)
+      previous = Thread.current[:rails_dependency_pruner_phase]
+      Thread.current[:rails_dependency_pruner_phase] = phase
+      yield
+    ensure
+      Thread.current[:rails_dependency_pruner_phase] = previous
+    end
+
+    class RequestPhase
+      def initialize(app)
+        @app = app
+      end
+
+      def call(env)
+        EarlyBoot.with_phase("request") { @app.call(env) }
+      end
+    end
+
+    def install_phase_railtie!
+      return if const_defined?(:PhaseRailtie, false)
+      return unless defined?(::Rails::Railtie)
+
+      railtie = Class.new(::Rails::Railtie) do
+        initializer "rails_dependency_pruner.phases", before: :build_middleware_stack do |app|
+          app.middleware.insert_before(0, EarlyBoot::RequestPhase)
+          ActiveSupport.on_load(:active_job) do
+            around_perform { |_job, block| EarlyBoot.with_phase("job", &block) }
+          end
+        end
+        config.after_initialize { EarlyBoot.boot_finished! }
+      end
+      const_set(:PhaseRailtie, railtie)
+    end
+
+    def boot_finished!
+      @boot_finished = true
     end
 
     def phase_allowed?(policy, phase)
@@ -590,9 +742,11 @@ module RailsDependencyPruner
     def absolute_path_match(path, paths = @disabled_require_paths)
       return unless absolute_path?(path)
 
-      paths.find do |disabled_path|
-        path.end_with?("/#{disabled_path}") || path.end_with?("/#{disabled_path}.rb")
-      end
+      suffixes = @suffixes.fetch(paths)[File.basename(path)]
+      return unless suffixes
+
+      suffixes.each { |suffix, feature| return feature if path.end_with?(suffix) }
+      nil
     end
 
     def require_path_from_absolute(path)
@@ -605,7 +759,7 @@ module RailsDependencyPruner
     end
 
     def absolute_path?(path)
-      Pathname.new(path.to_s).absolute?
+      File.absolute_path?(path.to_s)
     end
 
     def relative_filesystem_path?(path)
@@ -615,11 +769,18 @@ module RailsDependencyPruner
     def validate_profile_safety!(payload, expected_profile_id:)
       return unless SAFETY_MODES.include?(@mode)
 
-      unless payload.dig("safety", "production_allowed") == true
+      if @mode == "canary" && payload.dig("safety", "production_allowed") != true
+        require_relative "safety_policy"
+        strict_policy = %w[fail_all fail_in_canary_report_in_production].include?(payload["unexpected_event_policy"])
+        policy_gaps = SafetyPolicy.gaps(payload["safety_policy"])
+        if payload["schema_version"] != 3 || policy_gaps.any? || !strict_policy
+          raise UnsafeProfileError, "Unapproved canary requires a deterministic candidate with strict safety and event policies"
+        end
+      elsif payload.dig("safety", "production_allowed") != true
         raise UnsafeProfileError, "rails_dependency_pruner #{@mode} mode requires safety.production_allowed=true"
       end
 
-      expected = profile_digest(payload)
+      expected = profile_digest(payload, pinned_id: expected_profile_id)
       unless profile_id(payload) == expected
         raise UnsafeProfileError, "rails_dependency_pruner #{@mode} mode requires matching profile_id"
       end
@@ -630,14 +791,43 @@ module RailsDependencyPruner
         raise UnsafeProfileError, "rails_dependency_pruner #{@mode} mode requires a valid unexpected_event_policy"
       end
 
+      verify_deployed_source!(payload)
       true
     end
 
+    def verify_deployed_source!(payload)
+      fingerprints = payload.fetch("fingerprints", {})
+      return unless fingerprints["source_manifest_sha256"]
+
+      require_relative "fingerprint"
+      current = Fingerprint.new(app_root: @app_root).source_manifest_sha256
+      if current != fingerprints["source_manifest_sha256"]
+        raise UnsafeProfileError, "Deployed application source differs from the profile fingerprint"
+      end
+      environment = payload.fetch("environment", {})
+      actual = {
+        "ruby_version" => RUBY_VERSION,
+        "platform" => RUBY_PLATFORM,
+        "rails_version" => Gem.loaded_specs["railties"]&.version&.to_s,
+        "rails_env" => ENV["RAILS_ENV"] || ENV["RACK_ENV"] || "development",
+        "bundle_with" => ENV["BUNDLE_WITH"],
+        "bundle_without" => ENV["BUNDLE_WITHOUT"],
+      }
+      actual.each do |key, value|
+        next unless environment.key?(key)
+        next if key == "rails_version" && value.nil?
+        if environment[key] != value
+          raise UnsafeProfileError, "Deployment environment differs from the profile: #{key}"
+        end
+      end
+    end
+
     def after_require(path)
-      install_action_mailbox_mail_ext_lazy_loader! if %w[action_mailbox mail].include?(path.to_s)
-      install_bundler_require_filter! if %w[bundler bundler/setup].include?(path.to_s)
+      install_action_mailbox_mail_ext_lazy_loader! if blocking? && (path == "action_mailbox" || path == "mail")
+      install_bundler_require_filter! if blocking? && (path == "bundler" || path == "bundler/setup")
       return unless path.to_s == "rails"
 
+      install_phase_railtie!
       install_rails_extreme_hooks!
     end
 
@@ -814,107 +1004,87 @@ module RailsDependencyPruner
 
     def install_bundler_require_filter!
       return if @bundler_require_filter_installed
-      return if @lazy_gems.nil? || @lazy_gems.empty?
+      return if @lazy_gems.empty?
       return unless defined?(::Bundler::Runtime)
 
-      filter = Module.new do
-        def require(*groups)
-          RailsDependencyPruner::EarlyBoot.filter_bundler_require(@definition) do
-            super(*groups)
-          end
-        end
-      end
-      ::Bundler::Runtime.prepend(filter)
+      ::Bundler::Definition.prepend(FilteredDependencies)
+      ::Bundler::Runtime.prepend(FilteredBundlerRequire)
       @bundler_require_filter_installed = true
     end
 
-    def filter_bundler_require(definition)
-      return yield unless blocking?
-      return yield if @lazy_gems.nil? || @lazy_gems.empty?
+    module FilteredDependencies
+      def dependencies
+        original = super
+        return original unless Thread.current[:rails_dependency_pruner_definition].equal?(self)
 
-      original_dependencies = definition.dependencies
-      lazy_gems = @lazy_gems
-      definition.define_singleton_method(:dependencies) do
-        original_dependencies.reject { |dependency| lazy_gems.include?(dependency.name) }
+        original.reject { |dependency| EarlyBoot.lazy_gem?(dependency.name) }
       end
-      yield
-    ensure
-      if original_dependencies
-        definition.define_singleton_method(:dependencies) { original_dependencies }
+    end
+
+    module FilteredBundlerRequire
+      def require(*groups)
+        previous = Thread.current[:rails_dependency_pruner_definition]
+        Thread.current[:rails_dependency_pruner_definition] = @definition
+        super
+      ensure
+        Thread.current[:rails_dependency_pruner_definition] = previous
       end
+    end
+
+    def lazy_gem?(name)
+      @lazy_gems.include?(name)
     end
 
     def install_lazy_gem_constant_loader!
-      return if @lazy_gem_constant_loader_installed
-      return if (@lazy_gems.nil? || @lazy_gems.empty?) && (@lazy_constant_policies.nil? || @lazy_constant_policies.empty?)
-
-      loader = Module.new do
-        def const_missing(name)
-          caller_location = caller_locations(1, 1).first
-          if RailsDependencyPruner::EarlyBoot.load_lazy_gem_for_constant(name, owner: self, caller_location: caller_location)
-            return const_get(name) if const_defined?(name, false)
-            return Object.const_get(name) if Object.const_defined?(name, false)
-          end
-
-          super(name)
-        end
+      @lazy_features = {}
+      @lazy_constant_policies.each do |name, policy|
+        next if Object.const_defined?(name, false)
+        path = policy["require"]
+        next if path.to_s.empty?
+        Object.autoload(name, path)
+        @lazy_features[path] = [name, policy]
       end
-      ::Module.prepend(loader)
-      @lazy_gem_constant_loader_installed = true
+      return if @lazy_features.empty?
+
+      Kernel.prepend(LazyFeatureRequire)
     end
 
-    def load_lazy_gem_for_constant(name, owner: nil, caller_location: nil)
-      return false unless top_level_constant_owner?(owner)
+    module LazyFeatureRequire
+      private
 
-      constant_name = name.to_s
-      policy = @lazy_constant_policies&.fetch(constant_name, nil)
-      return false unless policy
+      def require(path)
+        registration = EarlyBoot.lazy_feature(path)
+        return super unless registration
 
-      gem_name = policy.fetch("gem")
-      return true if @loaded_lazy_gems.include?(gem_name)
-      return false if @attempted_lazy_constants.include?(constant_name)
+        location = caller_locations(1, 1).first
+        EarlyBoot.load_lazy_feature(registration, location) { super }
+      end
+    end
 
+    def lazy_feature(path)
+      @lazy_features[path.to_s]
+    end
+
+    def load_lazy_feature(registration, location)
+      name, policy = registration
       phase = current_phase
-      @attempted_lazy_constants << constant_name
-      unless policy["approved"]
-        record_event(lazy_constant_event(
-          action: "unapproved_lazy_gem_constant",
-          constant: constant_name,
-          owner: owner,
-          caller_location: caller_location,
-          policy: policy,
-          phase: phase,
-        ))
-        return false
+      args = { constant: name, owner: Object, caller_location: location, policy: policy, phase: phase }
+      if !policy["approved"]
+        record_event(lazy_constant_event(action: "unapproved_lazy_gem_constant", **args))
+        raise NameError, "Unapproved lazy constant #{name}"
+      elsif !phase_allowed?(policy, phase)
+        record_event(lazy_constant_event(action: "disallowed_lazy_gem_constant", **args))
+        raise NameError, "#{name} is unavailable during #{phase}" if SAFETY_MODES.include?(@mode)
       end
 
-      unless phase_allowed?(policy, phase)
-        record_event(lazy_constant_event(
-          action: "disallowed_lazy_gem_constant",
-          constant: constant_name,
-          owner: owner,
-          caller_location: caller_location,
-          policy: policy,
-          phase: phase,
-        ))
-        return false if SAFETY_MODES.include?(@mode)
+      # Ruby synchronizes concurrent autoloads and retries failed requires. Record
+      # the one successful load, allowing nested requires and later explicit requires.
+      loaded = yield
+      if loaded
+        @lazy_features.delete(policy.fetch("require"))
+        record_event(lazy_constant_event(action: "loaded_lazy_gem", **args))
       end
-
-      require policy.fetch("require")
-      @loaded_lazy_gems << gem_name
-      record_event(lazy_constant_event(
-        action: "loaded_lazy_gem",
-        constant: constant_name,
-        owner: owner,
-        caller_location: caller_location,
-        policy: policy,
-        phase: phase,
-      ))
-      true
-    end
-
-    def top_level_constant_owner?(owner)
-      owner.equal?(::Object)
+      loaded
     end
 
     def lazy_constant_event(action:, constant:, owner:, caller_location:, policy:, phase:)
@@ -949,7 +1119,7 @@ module RailsDependencyPruner
       @no_eager_load_railtie_installed = true
     end
 
-    def profile_digest(payload)
+    def profile_digest(payload, pinned_id: nil)
       digest_payload = if payload["schema_version"] == 2 && !payload.key?("fingerprints")
         payload.merge("profile_id" => nil)
       else
@@ -957,6 +1127,12 @@ module RailsDependencyPruner
           "profile_id" => nil,
           "fingerprints" => (payload["fingerprints"] || {}).merge("profile_id" => nil),
         )
+      end
+      # Profiles emitted by Profile#write are already canonical. Match those
+      # bytes to the externally pinned digest before allocating a sorted copy.
+      if pinned_id && pinned_id == profile_id(payload)
+        stored_order_digest = "sha256:#{Digest::SHA256.hexdigest(JSON.generate(digest_payload))}"
+        return stored_order_digest if stored_order_digest == pinned_id
       end
       "sha256:#{Digest::SHA256.hexdigest(CanonicalJson.digestible(digest_payload))}"
     end
@@ -973,9 +1149,10 @@ module RailsDependencyPruner
           alias_method :rails_dependency_pruner_original_require, :require
 
           def require(path)
-            return false if RailsDependencyPruner::EarlyBoot.skip_require(path, caller_locations(1, 1).first)
+            location = caller_locations(1, 1).first
+            return false if RailsDependencyPruner::EarlyBoot.skip_require(path, location)
 
-            RailsDependencyPruner::EarlyBoot.shadow_require(path, caller_locations(1, 1).first)
+            RailsDependencyPruner::EarlyBoot.shadow_require(path, location)
             result = rails_dependency_pruner_original_require(path)
             RailsDependencyPruner::EarlyBoot.after_require(path)
             result
@@ -1008,9 +1185,10 @@ module RailsDependencyPruner
           alias_method :rails_dependency_pruner_original_load, :load
 
           def load(path, wrap = false)
-            return false if RailsDependencyPruner::EarlyBoot.skip_require(path, caller_locations(1, 1).first, operation: "load")
+            location = caller_locations(1, 1).first
+            return false if RailsDependencyPruner::EarlyBoot.skip_require(path, location, operation: "load")
 
-            RailsDependencyPruner::EarlyBoot.shadow_require(path, caller_locations(1, 1).first, operation: "load")
+            RailsDependencyPruner::EarlyBoot.shadow_require(path, location, operation: "load")
             rails_dependency_pruner_original_load(path, wrap)
           end
 

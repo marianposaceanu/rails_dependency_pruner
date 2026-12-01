@@ -1,0 +1,158 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+require "open3"
+require "json"
+
+class RolloutRuntimeTest < Minitest::Test
+  LIB = File.expand_path("../lib", __dir__)
+
+  def setup
+    @app = Pathname(Dir.mktmpdir)
+    @app.join("config").mkpath
+    boot = @app.join("config/boot.rb")
+    boot.write("require \"bundler/setup\"\n# Boot cache setup goes here.\n")
+    shim = RailsDependencyPruner::Apply::EarlyBootPatch.new(app_root: @app)
+    _, error, status = Open3.capture3("git", "apply", "-", chdir: @app, stdin_data: shim.source)
+    assert status.success?, error
+    @app.join("config/application.rb").write(<<~APP)
+      require_relative "boot"
+      require "rails"
+      require "action_controller/railtie"
+      require "active_job/railtie"
+      require "action_cable/engine"
+      require "rails_dependency_pruner"
+      class ProbeApplication < Rails::Application
+        config.root = File.expand_path("..", __dir__)
+        config.eager_load = false
+        config.secret_key_base = "secret" * 20
+        config.hosts.clear
+      end
+      class ProbeJob < ActiveJob::Base
+        def perform
+          RailsDependencyPruner::EarlyBoot.current_phase
+        end
+      end
+    APP
+    @app.join("config/routes.rb").write(<<~'ROUTES')
+      Rails.application.routes.draw do
+        get "/phase" => ->(_env) {
+          job_phase = ProbeJob.perform_now
+          [200, {}, ["#{RailsDependencyPruner::EarlyBoot.current_phase}/#{job_phase}"]]
+        }
+      end
+    ROUTES
+    @profile_path = @app.join("config/rails_dependency_pruner_profile.json")
+    @profile = RailsDependencyPruner::Profile.new(
+      "schema_version" => 3,
+      "mode" => "boot_prune",
+      "fingerprints" => RailsDependencyPruner::Fingerprint.new(app_root: @app).to_h,
+      "pruning" => { "disabled_railties" => ["action_cable/engine"] },
+      "extreme_boot" => { "lazy_gems" => ["rack-mini-profiler"] },
+      "expected_events" => [{ "action" => "pruned_railtie", "phase" => "boot", "path" => "action_cable/engine" }],
+      "safety" => { "production_allowed" => false },
+      "safety_policy" => RailsDependencyPruner::SafetyPolicy.defaults,
+      "unexpected_event_policy" => "fail_in_canary_report_in_production"
+    )
+    RailsDependencyPruner::ProfileSchema.set_profile_id(@profile.payload, @profile.digest)
+    @profile.write(@profile_path)
+  end
+
+  def teardown
+    FileUtils.remove_entry(@app)
+  end
+
+  def test_shadow_preserves_frameworks_and_gems
+    assert_equal [true, false, "request/job"], probe("shadow")
+  end
+
+  def test_production_defaults_to_observation_when_mode_is_unset
+    stdout, error, status = run_app(nil, rails_env: "production")
+    assert status.success?, error
+    assert_equal [true, false, "request/job"], JSON.parse(stdout.lines.last)
+  end
+
+  def test_pinned_canary_omits_framework_and_tracks_nested_job_phase
+    assert_equal [false, true, "request/job"], probe("canary")
+  end
+
+  def test_rollback_restores_standard_boot_with_all_switches_enabled
+    assert_equal [true, false, "boot/boot"], probe("production", rollback: true)
+  end
+
+  def test_stale_application_source_prevents_canary_boot
+    @app.join("config/routes.rb").open("a") { |file| file.puts "# edited after planning" }
+    _, error, status = run_app("canary")
+    refute status.success?
+    assert_includes error, "Deployed application source differs"
+  end
+
+  private
+
+  def probe(mode, rollback: false)
+    stdout, error, status = run_app(mode, rollback: rollback)
+    assert status.success?, error
+    JSON.parse(stdout.lines.last)
+  end
+
+  def run_app(mode, rollback: false, rails_env: "test")
+    env = {
+      "RAILS_ENV" => rails_env,
+      "RAILS_DEPENDENCY_PRUNER_EARLY" => "1",
+      "RAILS_DEPENDENCY_PRUNER_ENABLED" => "1",
+      "RAILS_DEPENDENCY_PRUNER_MODE" => mode,
+      "RAILS_DEPENDENCY_PRUNER_PROFILE" => @profile_path.to_s,
+      "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => @profile.profile_id,
+      "RAILS_DEPENDENCY_PRUNER_DISABLE" => rollback ? "1" : nil,
+      "BUNDLE_GEMFILE" => ENV.fetch("BUNDLE_GEMFILE", File.expand_path("../Gemfile", __dir__))
+    }
+    script = <<~'RUBY_SCRIPT'
+      require_relative "config/application"
+      Rails.application.initialize!
+      require "rack/mock"
+      body = Rack::MockRequest.new(Rails.application).get("/phase").body
+      puts JSON.generate([!!defined?(ActionCable::Engine), !!defined?(Rack::MiniProfiler), body])
+    RUBY_SCRIPT
+    Open3.capture3(env, Gem.ruby, "-I#{LIB}", "-rjson", "-e", script, chdir: @app)
+  end
+end
+
+class RuntimeTelemetryTest < Minitest::Test
+  def test_forked_worker_counts_events_beyond_the_sample_limit
+    skip "fork is unavailable" unless Process.respond_to?(:fork)
+    Dir.mktmpdir do |dir|
+      profile = File.join(dir, "profile.json")
+      output = File.join(dir, "events.json")
+      File.write(profile, JSON.generate(
+        "extreme_boot" => { "skip_railties" => %w[expected_feature unexpected_feature] },
+        "expected_events" => [{ "action" => "skipped", "path" => "expected_feature" }]
+      ))
+      env = {
+        "RAILS_DEPENDENCY_PRUNER_MODE" => "boot_prune",
+        "RAILS_DEPENDENCY_PRUNER_PROFILE" => profile,
+        "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => output,
+        "RAILS_DEPENDENCY_PRUNER_MAX_EVENT_SAMPLES" => "1"
+      }
+      script = <<~RUBY_SCRIPT
+        require "rails_dependency_pruner/early_boot"
+        require "expected_feature"
+        pid = fork do
+          require "expected_feature"
+          require "unexpected_feature"
+        end
+        Process.wait(pid)
+        puts pid
+      RUBY_SCRIPT
+      stdout, error, status = Open3.capture3(env, Gem.ruby, "-I#{RolloutRuntimeTest::LIB}", "-e", script)
+      assert status.success?, error
+      worker_report = "#{output}.#{Integer(stdout)}"
+      worker = JSON.parse(File.read(worker_report))
+      assert_equal 2, worker.fetch("events_count")
+      assert_equal 1, worker.fetch("events_dropped_from_sample")
+      assert_equal ["expected_feature"], worker.fetch("events").map { |event| event.fetch("path") }
+      combined = RailsDependencyPruner::RuntimeEvidence.new(paths: [output, worker_report], index: nil).event_summary
+      assert_equal 3, combined.fetch("events_count")
+      assert_equal 1, combined.fetch("unexpected_events_count")
+    end
+  end
+end

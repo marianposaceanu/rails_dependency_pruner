@@ -16,7 +16,12 @@ module RailsDependencyPruner
 
     initializer "rails_dependency_pruner.install_guards", before: :load_config_initializers do |app|
       self.class.validate_rails_version!
+      next if ENV["RAILS_DEPENDENCY_PRUNER_DISABLE"] == "1"
       next unless RailsDependencyPruner.enabled
+      # Legacy static constant guards are an explicit development experiment.
+      # The early runtime enforces its own reviewed per-framework profile.
+      next if Rails.env.production? || ENV["RAILS_DEPENDENCY_PRUNER_EARLY"] == "1" ||
+        %w[shadow boot_prune canary production].include?(ENV["RAILS_DEPENDENCY_PRUNER_MODE"])
 
       profile_path = RailsDependencyPruner.profile_path_for(app)
       next unless File.exist?(profile_path)
