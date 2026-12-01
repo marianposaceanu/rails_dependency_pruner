@@ -30,7 +30,7 @@ def order(runs, arms):
         yield from orders[index % len(orders)]
 
 
-def trial(release, image, arm, rounds, folder, observer_image=None):
+def trial(release, image, arm, rounds, folder, observer_image=None, model_study=None):
     name = "pruner-peak-" + secrets.token_hex(8)
     token = secrets.token_hex(16)
     frozen_gem = release / "rails_dependency_pruner"
@@ -39,6 +39,10 @@ def trial(release, image, arm, rounds, folder, observer_image=None):
               "-e", "SECRET_KEY_BASE_DUMMY=1", "-e", "BUNDLE_DEPLOYMENT=0"]
     app = ["-v", f"{name}:/tmp/app", "-v", f"{frozen_gem}:{frozen_gem}:ro"]
     evidence = ["-v", f"{folder}:/evidence", "-e", f"CONTROL_TOKEN={token}"]
+    model_args = []
+    if model_study:
+        names, mode = model_study
+        model_args = ["-v", f"{names}:/private-models.json:ro", "-e", f"PRUNER_MODEL_WARMUP={mode}"]
     folder.mkdir()
     docker("volume", "create", name, stdout=subprocess.DEVNULL)
     try:
@@ -46,7 +50,7 @@ def trial(release, image, arm, rounds, folder, observer_image=None):
         docker("run", "--rm", "--network", "none", *common, *app,
                "-v", f"{release / 'application'}:/prepared:ro", image, PROBE, "prepare")
         server = docker("run", "-d", "--network", "none", "--cgroupns=private",
-                        *common, *app, *evidence, image, PROBE, "serve", arm, capture_output=True).stdout.strip()
+                        *common, *app, *evidence, *model_args, image, PROBE, "serve", arm, capture_output=True).stdout.strip()
         client = name + "-observer"
         try:
             with (folder / "observer.log").open("w") as log:
@@ -104,13 +108,19 @@ def main():
     variants.add_argument("--compare-rehearsal", type=Path, help="compare two approved releases in alternating order")
     variants.add_argument("--trace-workers", choices=["memory", "retained"],
                           help="diagnose one approved release with sequential HTTP rotations; retained also writes private heaps")
+    variants.add_argument("--prefork-models", type=Path, help="compare lazy loading, class loading and attribute method generation for a private JSON list of model names during worker replacement")
     args = parser.parse_args()
     release = args.rehearsal.resolve()
     if args.replace_worker and (args.trace_workers or args.prefork_warmup):
         parser.error("--replace-worker supports an approved rehearsal or a comparison of approved rehearsals")
     approved_arm = "replace-worker" if args.replace_worker else "production"
     configurations = {"production": (release, approved_arm)}
-    if args.compare_rehearsal:
+    if args.prefork_models:
+        names = args.prefork_models.resolve()
+        if not names.is_file():
+            parser.error("--prefork-models needs a private JSON file containing reviewed class names")
+        configurations = {mode: (release, "replace-worker") for mode in ("lazy", "classes", "generated")}
+    elif args.compare_rehearsal:
         candidate = args.compare_rehearsal.resolve()
         configurations = {"reference": (release, approved_arm), "candidate": (candidate, approved_arm)}
     elif args.trace_workers:
@@ -136,7 +146,14 @@ def main():
         source, arm = configurations[label]
         run = metadata[source]
         folder = output / f"{index:02}-{label}"
-        row = trial(source, run["image"], arm, args.rounds, folder, observer_image)
+        model_study = (names, label) if args.prefork_models else None
+        row = trial(source, run["image"], arm, args.rounds, folder, observer_image, model_study)
+        if args.prefork_models:
+            warmup = json.loads((folder / "model-warmup.json").read_text())
+            forks = [json.loads(line) for line in (folder / "model-forks.jsonl").read_text().splitlines()]
+            if warmup["master_pid"] != 1 or warmup["mode"] != label or forks != [{"master_pid": 1}] * 3:
+                raise ValueError(f"{folder.name}: expected one model setup and three disconnected forks in the master")
+            row["model_warmup"] = warmup
         row["configuration"] = label
         row["server_image"] = run["image"]
         response = (row["response_digest"], row["total_requests"])
@@ -152,7 +169,7 @@ def main():
               "prefork_warmup": args.prefork_warmup, "runs": rows}
     if args.compare_rehearsal:
         report["comparison_profile_id"] = metadata[candidate]["profile_id"]
-    if args.replace_worker:
+    if args.replace_worker or args.prefork_models:
         report["replace_worker"] = True
     if args.trace_workers:
         report["worker_trace"] = args.trace_workers

@@ -66,6 +66,11 @@ def serve(profile, arm)
       original = File.expand_path("config/puma.rb")
       instance_eval(File.read(original), original)
       rackup File.expand_path("tmp/replace-worker.ru")
+      if (mode = ENV["PRUNER_MODEL_WARMUP"])
+        require "/probe/rails_feature_loading/prefork_models"
+        before_fork { PreforkModels.prepare(mode, "/evidence") }
+        before_worker_fork { PreforkModels.before_worker_fork("/evidence") }
+      end
     PUMA
   elsif arm.start_with?("trace-")
     config = "tmp/worker-memory-puma.rb"
