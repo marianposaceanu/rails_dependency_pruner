@@ -55,6 +55,11 @@ When `--coverage` is present, the report records the coverage path, digest,
 Rails env, and reviewed workloads. Request measurements use reviewed coverage
 request paths when `--request-paths` is not provided.
 
+The opt-in `plan --disable-eager-load --warm-active-record` resolves
+`ActiveRecord::Base` before the server accepts traffic when the plan retains
+Active Record. Compare the first request, warmed requests, boot time and
+post-workload RSS with the same profile without warmup.
+
 ## ablation
 
 Run the approved profile one transform group at a time:

@@ -7,12 +7,14 @@ Rails and app-shape support is tracked in `rails-version-support.md`.
 ## flow
 
 ```bash
+bundle exec rails-dependency-pruner shim --app . --patch tmp/integration.patch
+git apply --check tmp/integration.patch && git apply tmp/integration.patch
 bundle exec rails-dependency-pruner doctor --app .
 bundle exec rails-dependency-pruner coverage template --app . --write config/pruner_coverage.yml
 bundle exec rails-dependency-pruner runtime collect --app . --coverage config/pruner_coverage.yml --output tmp/pruner-runtime.json
 bundle exec rails-dependency-pruner plan --app . --coverage config/pruner_coverage.yml --runtime-evidence tmp/pruner-runtime.json
 bundle exec rails-dependency-pruner measure ablation --app . --profile config/rails_dependency_pruner_profile.json --coverage config/pruner_coverage.yml --target requests --request-paths /,/login,/health --process-memory-details --output tmp/pruner-ablation.json --markdown tmp/pruner-ablation.md
-bundle exec rails-dependency-pruner approve --app . --profile config/rails_dependency_pruner_profile.json --coverage config/pruner_coverage.yml --measurement tmp/pruner-ablation.json --approved-by release-owner
+bundle exec rails-dependency-pruner approve --app . --profile config/rails_dependency_pruner_profile.json --coverage config/pruner_coverage.yml --runtime-evidence tmp/pruner-runtime.json --measurement tmp/pruner-ablation.json --approved-by release-owner
 bundle exec rails-dependency-pruner rollout --app . --profile config/rails_dependency_pruner_profile.json --coverage config/pruner_coverage.yml --patch tmp/pruner-rollout.patch
 ```
 
@@ -30,23 +32,10 @@ steps.
 
 ## rollout patch
 
-The patch can include:
-
-- `config/application.rb` replacement of `rails/all` or comments for pruned
-  explicit railtie requires
-- `config/boot.rb` early boot shim
-- `config/environments/production.rb` config enabling the reviewed profile
-- `config/rails_dependency_pruner_profile.json`
-- `config/pruner_coverage.yml`
-
-If `--coverage` is omitted, the patch includes a generated coverage template.
-Generated workload sections still need review before production approval.
-The coverage contract is described in `coverage-manifest.md`.
-The generated production config is gated by
-`RAILS_DEPENDENCY_PRUNER_ENABLED=1`; early boot can also be bypassed with
-`RAILS_DEPENDENCY_PRUNER_DISABLE=1`.
-Pruned railtie comments include the transform ids and, when the profile has
-per-framework explanations, the profile proof key that justified the transform.
+Stage the inert shim first so the measured and deployed source fingerprints
+match. After approval, the rollout patch installs the approved profile and its
+reviewed coverage manifest. Restart with `RAILS_DEPENDENCY_PRUNER_DISABLE=1`
+to run the original app configuration. See [the deployment sequence](rollout.md).
 
 ## production gates
 
