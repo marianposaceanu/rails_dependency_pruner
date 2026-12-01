@@ -12,7 +12,7 @@ Gem::Specification.new do |spec|
   spec.description = "Builds a Rails constant dependency tree, scans app usage, and writes experimental guard shims for unused Rails constants."
   spec.homepage = "https://github.com/marianposaceanu/rails_dependency_pruner"
   spec.license = "MIT"
-  spec.required_ruby_version = ">= 3.2"
+  spec.required_ruby_version = [">= 4.0", "< 5.0"]
 
   spec.metadata["source_code_uri"] = spec.homepage
 
