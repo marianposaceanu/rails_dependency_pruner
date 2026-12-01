@@ -112,6 +112,39 @@ module RailsDependencyPruner
         return false
       end
 
+      configured = configure_profile(profile_path, mode, expected_profile_id)
+      return false unless configured
+
+      @max_event_samples = Integer(ENV.fetch("RAILS_DEPENDENCY_PRUNER_MAX_EVENT_SAMPLES", "1024"), 10)
+      raise ArgumentError, "MAX_EVENT_SAMPLES must be nonnegative" if @max_event_samples.negative?
+      @initial_pid = Process.pid
+      reset_process_telemetry!
+      @output_path = output_path
+      @event_log_path = ENV["RAILS_DEPENDENCY_PRUNER_EVENT_LOG"]
+      @event_log_stderr = ENV["RAILS_DEPENDENCY_PRUNER_EVENT_STDERR"] == "1"
+      intercept_loads = [@disabled_require_paths, @skipped_require_paths, @lazy_require_paths, @lazy_gems].any?(&:any?)
+      if intercept_loads
+        install_shadow_hooks!
+      else
+        require "active_support/lazy_load_hooks"
+        ActiveSupport.on_load(:before_configuration) do
+          EarlyBoot.install_phase_railtie!
+          EarlyBoot.install_rails_extreme_hooks!
+        end
+      end
+      if blocking?
+        install_bundler_require_filter!
+        install_lazy_gem_stubs!
+        install_lazy_gem_constant_loader!
+      end
+      install_phase_railtie! if defined?(::Rails::Railtie)
+      at_exit { write! } if @output_path
+      @installed = true
+    end
+
+    # Load evidence in a separate frame so the long-lived Rails and at_exit
+    # callbacks retain only runtime settings, even when the profile is large.
+    def configure_profile(profile_path, mode, expected_profile_id)
       payload = JSON.parse(File.read(profile_path), freeze: true)
       rails_env = ENV["RAILS_ENV"] || ENV["RACK_ENV"]
       default_mode = rails_env == "production" ? "shadow" : payload["mode"]
@@ -150,31 +183,7 @@ module RailsDependencyPruner
       @expected_events = expected_events(payload)
       @unexpected_event_policy = unexpected_event_policy(payload)
       @memory_policy = memory_policy(payload)
-      @max_event_samples = Integer(ENV.fetch("RAILS_DEPENDENCY_PRUNER_MAX_EVENT_SAMPLES", "1024"), 10)
-      raise ArgumentError, "MAX_EVENT_SAMPLES must be nonnegative" if @max_event_samples.negative?
-      @initial_pid = Process.pid
-      reset_process_telemetry!
-      @output_path = output_path
-      @event_log_path = ENV["RAILS_DEPENDENCY_PRUNER_EVENT_LOG"]
-      @event_log_stderr = ENV["RAILS_DEPENDENCY_PRUNER_EVENT_STDERR"] == "1"
-      intercept_loads = [@disabled_require_paths, @skipped_require_paths, @lazy_require_paths, @lazy_gems].any?(&:any?)
-      if intercept_loads
-        install_shadow_hooks!
-      else
-        require "active_support/lazy_load_hooks"
-        ActiveSupport.on_load(:before_configuration) do
-          EarlyBoot.install_phase_railtie!
-          EarlyBoot.install_rails_extreme_hooks!
-        end
-      end
-      if blocking?
-        install_bundler_require_filter!
-        install_lazy_gem_stubs!
-        install_lazy_gem_constant_loader!
-      end
-      install_phase_railtie! if defined?(::Rails::Railtie)
-      at_exit { write! } if @output_path
-      @installed = true
+      true
     end
 
     def skip_require(path, caller_location, operation: "require")
