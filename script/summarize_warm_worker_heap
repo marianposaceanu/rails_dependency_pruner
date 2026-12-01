@@ -111,6 +111,10 @@ def node_kind(row, group):
     return row["type"] if row["type"] in VM_TYPES else "other VM type"
 
 
+def public_root(root):
+    return root if root.removeprefix("ROOT/") in ROOT_NAMES else "ROOT/other"
+
+
 def summarize(path):
     classes = classify_classes(path)
     edges, kinds, sizes, sources = {}, {}, {}, {}
@@ -124,8 +128,7 @@ def summarize(path):
     for row in objects(path):
         refs = row.get("references", ())
         if row["type"] == "ROOT":
-            root = row["root"]
-            roots["ROOT/" + (root if root in ROOT_NAMES else "other")].extend(refs)
+            roots["ROOT/" + row["root"]].extend(refs)
             continue
         address = row["address"]
         group = classes.get(row.get("class")) if row["type"] not in CONTAINERS else None
@@ -169,7 +172,7 @@ def summarize(path):
             address = parents[address]
         if address not in roots:
             return []
-        return [address, *reversed(chain)]
+        return [public_root(address), *reversed(chain)]
 
     referrers = defaultdict(Counter)
     largest_by_source = {}
@@ -188,7 +191,7 @@ def summarize(path):
             referrers[ref][kinds[address]] += 1
     for root, refs in roots.items():
         for ref in followed.intersection(refs):
-            referrers[ref][root] += 1
+            referrers[ref][public_root(root)] += 1
 
     # Remove a class group from the observed graph and re-mark from all dumped
     # roots. This includes shared descendants only if every observed path to
