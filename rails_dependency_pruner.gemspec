@@ -24,6 +24,7 @@ Gem::Specification.new do |spec|
   spec.require_paths = ["lib"]
 
   spec.add_development_dependency "bootsnap", "~> 1.26"
+  spec.add_development_dependency "sqlite3", "~> 2.0"
 
   spec.add_dependency "prism", "~> 1.0"
   spec.add_dependency "rails", ">= 8.0", "< 9.0"

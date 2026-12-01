@@ -62,6 +62,18 @@ module RailsDependencyPruner
     LAZY_GEM_POLICIES = GEM_POLICIES.to_h.freeze
 
     STATIC_DEFINITIONS = {
+      "noop_railties" => {
+        "kind" => "railtie", "risk" => "high",
+        "description" => "Register empty pruner railties for reviewed engines omitted from boot",
+        "source" => "extreme_boot.noop_railties",
+        "expected_memory_effect" => "The prune plan omits engine code; each marker adds a small railtie class",
+        "required_static_evidence" => ["boot plan omits the engine", "no app feature or config references"],
+        "required_runtime_evidence" => ["no matching routes, middleware or declared feature workloads"],
+        "required_coverage" => ["reviewed optional_railties.unused"],
+        "allowed_phases" => ["boot"], "disallowed_events" => ["unexpected require of an omitted engine"],
+        "rollback" => "Restart with the disable switch",
+        "production_rule" => "The named engines must match the reviewed omissions and pass the pinned canary",
+      },
       "precompiled_iseq" => {
         "kind" => "code_cache", "risk" => "medium",
         "description" => "Load matching prebuilt Ruby instruction sequences through Bootsnap",
@@ -223,6 +235,7 @@ module RailsDependencyPruner
           )
         end
 
+        transforms << static_transform("noop_railties") if Array(extreme_boot["noop_railties"]).any?
         transforms << static_transform("precompiled_iseq") if extreme_boot["precompiled_iseq"] == true
         transforms << static_transform("warm_router") if extreme_boot["warm_router"] == true
         transforms << static_transform("cache_static_paths") if Array(extreme_boot["static_file_paths"]).any?

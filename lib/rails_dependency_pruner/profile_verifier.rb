@@ -104,6 +104,9 @@ module RailsDependencyPruner
       evidence_errors = production ? production_evidence_errors : []
       if production
         errors.concat(evidence_errors)
+        if Array(extreme_boot["noop_railties"]).any?
+          errors.concat(noop_railtie_errors)
+        end
         missing_profile_transforms.each do |id|
           errors << "production verify missing registered transform: #{id}"
         end
@@ -414,6 +417,27 @@ module RailsDependencyPruner
 
       def extreme_boot
         profile.payload["extreme_boot"] || {}
+      end
+
+      def noop_railtie_errors
+        require_relative "noop_railties"
+        declared = extreme_boot.fetch("noop_railties")
+        return ["Invalid no-op railtie list"] unless declared.is_a?(Array)
+
+        reviewed = NoopRailties.reviewed_paths(
+          coverage: coverage_manifest, boot_plan: profile.payload.fetch("boot_plan", {}),
+          usage: usage, applications: runtime_rails_applications,
+        )
+        NoopRailties.validate_modes!(declared, extreme_boot)
+        omitted = Array(profile.payload.dig("pruning", "disabled_railties"))
+        frameworks = declared.map { |path| RAILTIE_FRAMEWORKS[path] }
+        if declared == reviewed && (declared - omitted).empty? && (frameworks - disabled_frameworks).empty?
+          return []
+        end
+
+        ["Production no-op railties differ from the reviewed boot omissions"]
+      rescue ArgumentError => error
+        [error.message]
       end
 
       def extreme_boot_disabled_frameworks

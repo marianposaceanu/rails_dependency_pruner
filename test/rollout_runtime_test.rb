@@ -92,6 +92,68 @@ class RolloutRuntimeTest < Minitest::Test
     end
   end
 
+  def test_generated_optional_railties_on_a_real_rails_all_boot
+    application = @app.join("config/application.rb")
+    source = application.read.sub(/require "rails".*?require "action_cable\/engine"/m, 'require "rails/all"')
+    application.write(source)
+    @app.join("config/database.yml").write("test:\n  adapter: sqlite3\n  database: ':memory:'\n")
+    coverage = @app.join("config/coverage.yml")
+    coverage.write(<<~YAML)
+      version: 2
+      rails_env: test
+      optional_railties:
+        review_required: false
+        unused: [actioncable, actionmailbox, actiontext]
+    YAML
+    command = [
+      Gem.ruby, File.expand_path("../exe/rails-dependency-pruner", __dir__), "plan",
+      "--app", @app.to_s, "--coverage", coverage.to_s, "--frameworks", "actioncable,actionmailbox,actiontext",
+      "--noop-railties", "--profile", @profile_path.to_s,
+    ]
+    _, error, status = Open3.capture3(*command)
+    assert status.success?, error
+    @profile = RailsDependencyPruner::Profile.load(@profile_path)
+    assert_equal %w[action_cable/engine action_mailbox/engine action_text/engine], @profile.payload.dig("extreme_boot", "noop_railties")
+    assert_includes @profile.payload.fetch("transforms").map { |transform| transform.fetch("id") }, "noop_railties"
+
+    script = <<~'RUBY_SCRIPT'
+      require_relative "config/application"
+      Rails.application.initialize!
+      require "rack/mock"
+      response = Rack::MockRequest.new(Rails.application).get("/phase")
+      railties = Rails.application.railties.select { |r| r.class.name.start_with?("RailsDependencyPruner::NoopRailties::") }
+      real = [defined?(ActionCable::Engine), defined?(ActionMailbox::Engine), defined?(ActionText::Engine)]
+      begin
+        require "action_cable/engine"
+        late = "loaded"
+      rescue RailsDependencyPruner::EarlyBoot::DisabledRequireError, RailsDependencyPruner::EarlyBoot::UnexpectedEventError
+        late = "blocked"
+      end
+      puts JSON.generate([railties.map { |r| r.class.name.split("::").last }.sort, railties.all? { |r| r.initializers.empty? }, real.compact.size, response.status, late])
+    RUBY_SCRIPT
+    cases = [
+      ["canary", false, [%w[ActionCableRailtie ActionMailboxRailtie ActionTextRailtie], true, 0, 200, "blocked"]],
+      ["shadow", false, [[], true, 3, 200, "loaded"]],
+      ["production", true, [[], true, 3, 200, "loaded"]],
+    ]
+    cases.each do |mode, rollback, expected|
+      stdout, error, status = run_app(mode, rollback: rollback, script: script)
+      assert status.success?, error
+      assert_equal expected, JSON.parse(stdout.lines.last)
+    end
+
+    @profile.payload.fetch("extreme_boot").fetch("noop_railties").pop
+    RailsDependencyPruner::ProfileSchema.set_profile_id(@profile.payload, @profile.digest)
+    @profile.write(@profile_path)
+    output, _, status = Open3.capture3(
+      Gem.ruby, File.expand_path("../exe/rails-dependency-pruner", __dir__), "verify", "--production",
+      "--app", @app.to_s, "--coverage", coverage.to_s, "--profile", @profile_path.to_s,
+      "--frameworks", "actioncable,actionmailbox,actiontext", "--json",
+    )
+    refute status.success?
+    assert_includes JSON.parse(output).fetch("errors"), "Production no-op railties differ from the reviewed boot omissions"
+  end
+
   def test_pinned_canary_omits_framework_and_tracks_nested_job_phase
     assert_equal [false, true, "request/job"], probe("canary")
   end

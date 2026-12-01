@@ -70,6 +70,14 @@ module RailsDependencyPruner
       )
       boot_plan_payload = boot_plan&.to_h || {}
       extreme_boot_payload = normalize_extreme_boot(extreme_boot)
+      if extreme_boot_payload["noop_railties"]
+        require_relative "noop_railties"
+        extreme_boot_payload["noop_railties"] = NoopRailties.reviewed_paths(
+          coverage: context.coverage_manifest, boot_plan: boot_plan_payload,
+          usage: planner.usage, applications: planner.runtime_rails_application,
+        )
+        NoopRailties.validate_modes!(extreme_boot_payload["noop_railties"], extreme_boot_payload)
+      end
       if extreme_boot_payload["precompiled_iseq"]
         require_relative "precompiled_iseq"
         PrecompiledIseq.validate_app!(context.app_root)
@@ -186,6 +194,7 @@ module RailsDependencyPruner
         "lazy_gems" => lazy_gems,
         "config_namespace_stubs" => skip_railties.filter_map { |railtie| EXTREME_CONFIG_NAMESPACES[railtie] }.uniq.sort,
       }
+      settings["noop_railties"] = true if extreme_boot[:noop_railties] || extreme_boot["noop_railties"]
       settings["precompiled_iseq"] = true if extreme_boot[:precompiled_iseq] || extreme_boot["precompiled_iseq"]
       settings["cache_static_paths"] = true if extreme_boot[:cache_static_paths] || extreme_boot["cache_static_paths"]
       settings["warm_router"] = true if extreme_boot[:warm_router] || extreme_boot["warm_router"]

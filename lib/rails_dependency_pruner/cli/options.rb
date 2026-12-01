@@ -621,6 +621,9 @@ module RailsDependencyPruner
       private
         def boot_transform_options(parser, options)
           parser.on("--disable-eager-load", "Add an extreme boot setting to disable eager load") { options[:disable_eager_load] = true }
+          parser.on("--noop-railties", "Register named empty railties for reviewed, already omitted engines") do
+            options[:noop_railties] = true
+          end
           parser.on("--precompiled-iseq", "Read Ruby bytecode prebuilt with Bootsnap in vendor/pruner-cache") do
             options[:precompiled_iseq] = true
           end

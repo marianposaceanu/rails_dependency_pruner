@@ -41,6 +41,7 @@ module RailsDependencyPruner
         document["channels"] = channels_section if channel_classes.any? || cable_adapter_entries.any?
         document["active_storage"] = active_storage_section
         document["action_text"] = action_text_section
+        document["optional_railties"] = review_section("unused" => [])
         document["inbound_email"] = review_section("mailboxes" => mailbox_classes) if mailbox_classes.any?
         document["rake_tasks"] = review_section("tasks" => rake_tasks)
         document["external_integrations"] = external_integrations_section if external_integrations.any?

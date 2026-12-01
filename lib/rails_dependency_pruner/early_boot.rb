@@ -163,6 +163,14 @@ module RailsDependencyPruner
       @profile_id = profile_id(payload)
       @disabled_require_paths = disabled_require_paths(payload)
       @planned_railties = Array(payload.dig("pruning", "disabled_railties")).to_set
+      @noop_railties = Array(payload.dig("extreme_boot", "noop_railties"))
+      if @noop_railties.any?
+        require_relative "noop_railties"
+        if @noop_railties.any? { |path| !@planned_railties.include?(path) }
+          raise UnsafeProfileError, "No-op railties must already be omitted by the boot plan"
+        end
+        NoopRailties.validate_modes!(@noop_railties, payload.fetch("extreme_boot"))
+      end
       @skipped_require_paths = skipped_require_paths(payload)
       @lazy_require_paths = lazy_require_paths(payload)
       # Absolute features from Zeitwerk or Bootsnap must be matched by suffix.
@@ -197,6 +205,9 @@ module RailsDependencyPruner
     def skip_require(path, caller_location, operation: "require")
       if operation == "require" && planned_railtie?(path, caller_location)
         feature = matched_path(path, @planned_railties)
+        if blocking? && @noop_railties.include?(feature)
+          NoopRailties.install!(feature)
+        end
         record_event({
           "path" => path.to_s,
           "matched_path" => feature,

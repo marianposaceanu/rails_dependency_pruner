@@ -877,6 +877,7 @@ module RailsDependencyPruner
         {
           disable_eager_load: options.fetch(:disable_eager_load, false),
           warm_active_record: options.fetch(:warm_active_record, false),
+          noop_railties: options.fetch(:noop_railties, false),
           precompiled_iseq: options.fetch(:precompiled_iseq, false),
           warm_router: options.fetch(:warm_router, false),
           cache_static_paths: options.fetch(:cache_static_paths, false),

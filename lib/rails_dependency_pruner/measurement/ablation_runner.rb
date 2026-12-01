@@ -205,6 +205,8 @@ module RailsDependencyPruner
         def apply_transform_ids(payload, transform_ids)
           transform_ids.each do |transform_id|
             case transform_id
+            when "noop_railties"
+              payload.fetch("extreme_boot")["noop_railties"] = source_profile.payload.dig("extreme_boot", "noop_railties")
             when "warm_router", "precompiled_iseq"
               payload.fetch("extreme_boot")[transform_id] = true
             when "cache_static_paths"
@@ -301,7 +303,7 @@ module RailsDependencyPruner
 
         def rails_prune_transform_ids
           source_transform_ids.select do |id|
-            id.start_with?("disable_framework:") ||
+            id == "noop_railties" || id.start_with?("disable_framework:") ||
               id.start_with?("prune_railtie:") ||
               id.start_with?("ignore_autoload_path:") ||
               id.start_with?("ignore_eager_load_path:")
