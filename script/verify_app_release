@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the installed gem against a disposable mp-com-redux archive without network access."""
+"""Exercise the installed gem against a disposable Rails application archive without network access."""
 import argparse
 import atexit
 import ctypes
@@ -21,9 +21,6 @@ PROFILE = "config/rails_dependency_pruner_profile.json"
 COVERAGE = "tmp/coverage.json"
 RUNTIME = "tmp/runtime.json"
 PREFIX = "RAILS_DEPENDENCY_PRUNER_"
-TASKS = ["admin:user:create", "cloudflare_cache:invalidate", "cloudflare_cache:invalidate_all",
-         "private_projects:publish", "test:mutations", "semantic_search:reindex",
-         "sqlite:diagnostics", "sqlite:health", "sqlite:optimize", "sqlite:thresholds", "sqlite:verify_restore"]
 
 
 def sandbox_ps(args):
@@ -38,35 +35,17 @@ def sandbox_ps(args):
     print(int.from_bytes(buf[8:16], sys.byteorder) // 1024)
 
 
-def coverage(rounds):
-    public = "marianposaceanu.com"
-    routes = [(public, "/up", 200, "OK"), (public, "/", 200, "Archive"),
-              (public, "/home/about", 200, "About Marian"), (public, "/archive", 200, "Dependency pruner sample"),
-              (public, "/articles/pruner-sample", 200, "local article"), (public, "/home", 301, ""),
-              ("cms." + public, "/login", 200, "Admin login"),
-              ("share." + public, "/", 401, "A valid sharing link is required")]
-    entries = [dict(method="GET", host=host, path=path, expected_status=status, body_contains=body)
-               for host, path, status, body in routes]
-    entries[5]["location"] = "https://marianposaceanu.com/"
-    return {"version": 2, "rails_env": "production", "boot": {"eager_load": True},
-            "requests": {"review_required": False, "paths": entries}, "routes": {"review_required": False, "include": "all"},
-            "jobs": {"review_required": False, "classes": ["CloudflareCache::DrainJob", "SemanticSearch::RebuildJob"]},
-            "rake_tasks": {"review_required": False, "tasks": TASKS,
-                           "scope": "Task registration, plus both Cloudflare tasks invoked with the integration disabled."},
-            "canary": {"review_required": False, "request_count": rounds * len(entries) + 3,
-                       "min_request_count": rounds * len(entries) + 3, "unexpected_events_count": 0},
-            "rollback": {"review_required": False, "disable_env_tested": True},
-            "memory_policy": {"min_total_savings_mib": 5, "max_first_request_latency_regression_ms": 150,
-                              "max_warmed_p95_latency_regression_ms": 30, "max_warmed_p99_latency_regression_ms": 50}}
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", type=Path, help="Local mp-com-redux Git checkout. Only committed HEAD is read.")
+    parser.add_argument("app", type=Path, help="Local Rails Git checkout. Only committed HEAD is read.")
+    parser.add_argument("--workload-dir", type=Path, required=True,
+                        help="Directory containing the application's coverage.json and workload.rb")
+    parser.add_argument("--extra-requests", type=int, default=0,
+                        help="Requests the workload makes once after its repeated route list")
     parser.add_argument("--bundle", default=shutil.which("bundle"), help="Bundler executable for the app's Ruby/gemset")
     parser.add_argument("--gem-source", default=REPO, type=Path,
                         help="Working gem directory or a previous run's rails_dependency_pruner snapshot")
-    parser.add_argument("--linux-image", help="Local Linux image with this application bundle and sqlite-vec installed")
+    parser.add_argument("--linux-image", help="Local Linux image with this application bundle installed")
     parser.add_argument("--no-warm-active-record", dest="warm_active_record", action="store_false",
                         help="Measure the same workload with only --disable-eager-load")
     parser.add_argument("--gc-growth-factor", type=float, help="RUBY_GC_HEAP_GROWTH_FACTOR for all variants")
@@ -76,6 +55,10 @@ def main():
     parser.add_argument("--request-rounds", type=int, default=10)
     parser.add_argument("--output", type=Path, help="New directory for the isolated application, logs, and reports")
     args = parser.parse_args()
+    if args.extra_requests < 0:
+        parser.error("--extra-requests must be nonnegative")
+    if not all((args.workload_dir / name).is_file() for name in ("workload.rb", "coverage.json")):
+        parser.error("--workload-dir requires workload.rb and coverage.json")
     if args.linux_image:
         sandbox = []
         if not shutil.which("docker"):
@@ -107,7 +90,7 @@ def main():
         if args.linux_image:
             temp_parent = REPO / "tmp"
             temp_parent.mkdir(exist_ok=True)
-        root = Path(tempfile.mkdtemp(prefix="mp-pruner-", dir=temp_parent)).resolve()
+        root = Path(tempfile.mkdtemp(prefix="rails-pruner-", dir=temp_parent)).resolve()
     print(f"Artifacts: {root}", flush=True)
     app = root / "application"
     app.mkdir()
@@ -138,10 +121,10 @@ def main():
     safe_env.update(PATH=f"{bindir}:{Path(args.bundle or 'bundle').absolute().parent}:{os.environ['PATH']}",
                     RAILS_ENV="production", RACK_ENV="production", SECRET_KEY_BASE_DUMMY="1",
                     PRUNER_WORKLOAD_COVERAGE=COVERAGE)
-    manifest = coverage(args.request_rounds)
+    manifest = json.loads((args.workload_dir / "coverage.json").read_text())
     (app / "tmp").mkdir(exist_ok=True)
-    workload = "tmp/mp_com_redux_workload.rb"
-    shutil.copyfile(REPO / "script/mp_com_redux_workload.rb", app / workload)
+    workload = "tmp/pruner_workload.rb"
+    shutil.copyfile(args.workload_dir / "workload.rb", app / workload)
     draft = {**manifest, "canary": {"review_required": True}, "rollback": {"review_required": True}}
     (app / COVERAGE).write_text(json.dumps(draft, indent=2))
     (app / "config/database.yml").write_text("production:\n  primary:\n    adapter: sqlite3\n    database: tmp/pruner-primary.sqlite3\n  cache:\n    adapter: sqlite3\n    database: tmp/pruner-cache.sqlite3\n")
@@ -185,6 +168,8 @@ def main():
     def cli(name, *cmd):
         return run(name, "exec", "rails-dependency-pruner", *cmd)
 
+    original_engines = {}
+
     def verify_mode(name, mode=None, disabled=False, profile_id=None, rounds=1):
         env = {"PRUNER_WORKLOAD_ROUNDS": str(rounds)}
         if mode:
@@ -199,9 +184,9 @@ def main():
         transformed = mode in ("canary", "production") and not disabled
         if payload["eager_load"] == transformed:
             sys.exit(f"{name}: unexpected eager loading state")
-        if payload["request_count"] != len(manifest["requests"]["paths"]) * rounds + 3:
+        if payload["request_count"] != len(manifest["requests"]["paths"]) * rounds + args.extra_requests:
             sys.exit(f"{name}: incomplete workload")
-        if not transformed and not (payload["cable_engine"] and payload["text_engine"]):
+        if not transformed and any(payload.get(key) != value for key, value in original_engines.items()):
             sys.exit(f"{name}: original framework loading was not restored")
         event_file = root / (name + "-events.json")
         if event_file.is_file() != (bool(mode) and not disabled):
@@ -219,6 +204,7 @@ def main():
         run("assets", "exec", "ruby", "bin/rails", "assets:precompile")
     run("seed", "exec", "ruby", workload, "seed")
     original = verify_mode("without-pruner")
+    original_engines.update({key: value for key, value in original.items() if key.endswith("_engine")})
     # Offline deploy images omit test/development gems. Register only the new path
     # source against the existing full release lock before Bundler validates it.
     spec = run("local-gemspec", "exec", "ruby", "-rbundler", "-e",
@@ -274,7 +260,7 @@ def main():
             "--profile", PROFILE, "--variants", "baseline,canary", "--output", f"tmp/{target}.json", *options)
     cli("approve", "approve", "--app", ".", "--coverage", COVERAGE, "--runtime-evidence", RUNTIME,
         "--profile", PROFILE, "--measurements", "tmp/environment.json,tmp/requests.json",
-        "--approved-by", "isolated-mp-com-redux-benchmark", "--json")
+        "--approved-by", "isolated-release-benchmark", "--json")
     approved = json.loads((app / PROFILE).read_text())
     if approved["safety"]["production_allowed"] is not True:
         sys.exit("Verifier did not approve production")

@@ -11,7 +11,7 @@ The gem currently targets Rails `8.x` apps on Ruby `4.x`.
 | catalogs | versioned catalogs exist for Rails `8.0` and `8.1` |
 | CI matrix | Required GitHub Actions jobs run Rails `8.0` and `8.1` on Ruby `4.0` |
 | platforms measured | macOS arm64 and Linux arm64 |
-| release rehearsal | mp-com-redux with synthetic SQLite data, production settings and real HTTP requests to a preloaded Puma cluster on Linux |
+| release rehearsal | Rails app with synthetic SQLite data, production settings and real HTTP requests to a preloaded Puma cluster on Linux |
 | large app benchmark | Lobsters copy under `tmp/lobsters-ruby405-rails813` |
 | small app target | `generic_blog_app`, generic blog app |
 
@@ -37,8 +37,8 @@ The checked-in fixture matrix covers planner decisions for:
 - native-heavy direct-use signals for `ruby-vips` and `nokogiri`
 
 The planner fixtures assert keep/prune decisions. The doctor fixtures assert app
-capability signals. The mp-com-redux rehearsal measures deployment, rollback,
-request behavior, memory, object allocation and GC time. [Real-app results](mp-com-redux.md)
+capability signals. The release rehearsal measures deployment, rollback,
+request behavior, memory, object allocation and GC time. [Real-app results](real-app-benchmark.md)
 
 ## not production-supported yet
 
