@@ -10,25 +10,33 @@ Rails and app-shape support is tracked in `rails-version-support.md`.
 bundle exec rails-dependency-pruner shim --app . --patch tmp/integration.patch
 git apply --check tmp/integration.patch && git apply tmp/integration.patch
 bundle exec rails-dependency-pruner doctor --app .
-bundle exec rails-dependency-pruner coverage template --app . --write config/pruner_coverage.yml
-bundle exec rails-dependency-pruner runtime collect --app . --coverage config/pruner_coverage.yml --output tmp/pruner-runtime.json
-bundle exec rails-dependency-pruner plan --app . --coverage config/pruner_coverage.yml --runtime-evidence tmp/pruner-runtime.json
-bundle exec rails-dependency-pruner measure ablation --app . --profile config/rails_dependency_pruner_profile.json --coverage config/pruner_coverage.yml --target requests --request-paths /,/login,/health --process-memory-details --output tmp/pruner-ablation.json --markdown tmp/pruner-ablation.md
-bundle exec rails-dependency-pruner approve --app . --profile config/rails_dependency_pruner_profile.json --coverage config/pruner_coverage.yml --runtime-evidence tmp/pruner-runtime.json --measurement tmp/pruner-ablation.json --approved-by release-owner
-bundle exec rails-dependency-pruner rollout --app . --profile config/rails_dependency_pruner_profile.json --coverage config/pruner_coverage.yml --patch tmp/pruner-rollout.patch
+bundle exec rails-dependency-pruner coverage template --app . --write tmp/pruner-coverage.yml
 ```
 
-`runtime collect --coverage` drives reviewed request paths from the manifest.
-Use `--command` for authenticated flows, jobs, mailers, or other app-specific
-coverage harnesses.
+Fill in the version 2 coverage manifest with the app's production workloads,
+expected responses, memory target and latency limits. Run the following in the
+release environment with the deployment's Ruby and Bundler settings.
 
-If environment and request measurements are captured separately, use
-`--measurements tmp/pruner-environment.json,tmp/pruner-requests.json` at
-approval time.
+```bash
+export RAILS_ENV=production
+bundle exec rails-dependency-pruner runtime collect --app . --coverage tmp/pruner-coverage.yml --output tmp/pruner-runtime.json
+bundle exec rails-dependency-pruner plan --app . --profile tmp/pruner-profile.json --coverage tmp/pruner-coverage.yml --runtime-evidence tmp/pruner-runtime.json
+```
 
-Review and apply `tmp/pruner-rollout.patch` in the app repo. The command does
-not edit the app. See `rollout.md` for shadow, canary, production, and rollback
-steps.
+Use `runtime collect --command` to exercise authenticated sessions, jobs, mailers
+and other app-specific workloads. Run a pinned canary and rehearse a restart
+with the disable switch. Record the observed results in the manifest, regenerate
+the profile and exercise its new candidate ID. [Canary and rollback commands](rollout.md)
+
+```bash
+bundle exec rails-dependency-pruner measure --app . --profile tmp/pruner-profile.json --coverage tmp/pruner-coverage.yml --target environment --runs 5 --output tmp/pruner-environment.json
+bundle exec rails-dependency-pruner measure --app . --profile tmp/pruner-profile.json --coverage tmp/pruner-coverage.yml --target requests --runs 5 --request-rounds 10 --output tmp/pruner-requests.json --markdown tmp/pruner-requests.md
+bundle exec rails-dependency-pruner approve --app . --profile tmp/pruner-profile.json --coverage tmp/pruner-coverage.yml --runtime-evidence tmp/pruner-runtime.json --measurements tmp/pruner-environment.json,tmp/pruner-requests.json --approved-by release-owner
+bundle exec rails-dependency-pruner rollout --app . --profile tmp/pruner-profile.json --coverage tmp/pruner-coverage.yml --patch tmp/pruner-rollout.patch
+git apply --check tmp/pruner-rollout.patch && git apply tmp/pruner-rollout.patch
+```
+
+Review the patch in the app repo. Deploy it with the approved profile ID.
 
 ## rollout patch
 

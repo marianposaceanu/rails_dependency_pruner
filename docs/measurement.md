@@ -270,5 +270,6 @@ The checked-in static regression matrix lives under `test/fixtures/apps`. It
 covers minimal Rails, Active Record only, Action Mailer, Active Storage
 attachments, Active Job, Action Text, Action Cable, mounted engine shapes, and
 observability plus native-heavy gem signals. Matrix fixtures assert planner
-decisions; doctor fixtures assert app capability signals. Lobsters and
-generic_blog_app remain the RSS benchmarks.
+decisions and doctor fixtures assert app capability signals. The release rehearsal
+measures RSS, Ruby allocations, GC and request latency on mp-com-redux.
+[Real-app results](mp-com-redux.md)
