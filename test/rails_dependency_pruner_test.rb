@@ -8157,8 +8157,17 @@ class RailsDependencyPrunerTest < Minitest::Test
       output_path = File.join(dir, "early.json")
       script_path = File.join(dir, "boot_script.rb")
       File.write(File.join(dir, "relative_feature.rb"), "RELATIVE_FEATURE_LOADED = true\n")
+      File.write(File.join(dir, "sibling.rb"), "SIBLING_LOADED = true\n")
       File.write(script_path, <<~RUBY)
         require "rails_dependency_pruner/early_boot"
+        raise "Expected first load" unless require_relative "sibling"
+        raise "Expected previously loaded file" if require_relative "sibling"
+        begin
+          require_relative "missing"
+          raise "Expected missing relative file to fail"
+        rescue LoadError => error
+          raise unless error.path == File.join(__dir__, "missing")
+        end
         require_relative "relative_feature"
       RUBY
       File.write(profile_path, JSON.pretty_generate(
@@ -8379,6 +8388,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "-e",
           <<~RUBY,
             require "json"
+            gem "rails", ">= 8", "< 9"
             require "rails_dependency_pruner/early_boot"
             require "action_mailbox"
 

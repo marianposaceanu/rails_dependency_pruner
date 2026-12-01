@@ -1177,8 +1177,11 @@ module RailsDependencyPruner
             return false if RailsDependencyPruner::EarlyBoot.skip_require(path, caller_location, operation: "require_relative")
 
             RailsDependencyPruner::EarlyBoot.shadow_require(path, caller_location, operation: "require_relative")
-            result = if caller_location&.path
-              rails_dependency_pruner_original_require(File.expand_path(path.to_s, File.dirname(caller_location.path)))
+            caller_path = caller_location&.absolute_path || caller_location&.path
+            result = if caller_path
+              # Keep RubyGems' require hook out of its own relative dependency lookups.
+              absolute_path = File.expand_path(path, File.dirname(caller_path))
+              rails_dependency_pruner_original_require_relative(absolute_path)
             else
               rails_dependency_pruner_original_require_relative(path)
             end
