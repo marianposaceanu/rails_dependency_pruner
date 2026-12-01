@@ -277,8 +277,7 @@ Rake task entry gate static smoke:
 | Lobsters | `tmp/rake-task-entry-gate-lobsters-template.yml` | `8` | `53248000` bytes |
 | generic_blog_app, generic blog simple app | `tmp/rake-task-entry-gate-mp-template.yml` | `4` | `48021504` bytes |
 
-The generic_blog_app template found `assets:precompile`, `db:migrate`,
-`admin:user:create`, and `semantic_search:reindex`. This was a static
+The smaller app’s template found two standard Rails tasks and two app-specific tasks. This was a static
 coverage-template smoke only; the `40%` RSS reduction target for that app still
 needs a production request measurement.
 
@@ -706,8 +705,7 @@ Rake-task coverage smoke found six Lobsters app tasks:
 `backfill_notifications`, `build`, `data_stats`, `fake_data`, `privacy_wipe`,
 and `update_banned_url_shorteners`. Artifact:
 `tmp/rake-task-coverage-lobsters-template.yml`; max RSS `42565632` bytes.
-The same static smoke on `generic_blog_app` found
-`admin:user:create` and `semantic_search:reindex`; max RSS `36503552` bytes.
+The same check found two tasks on the smaller app and used `36503552` bytes of peak RSS.
 The follow-up approval-gate smoke used the same task lists after production
 verification started requiring reviewed `rake_tasks` coverage for
 `disable_eager_load`; max RSS was `42582016` bytes for Lobsters template and
@@ -828,8 +826,7 @@ framework peer constants and made `plan --coverage` honor the manifest
 `rails_env` while scanning `config/environments/*.rb`. On a temporary Ruby
 `4.0.5` copy of the generic_blog_app generic blog app, the profile pruned Action
 Cable, Action Mailbox, Action Mailer, Action Text, Active Job, and Active
-Storage. The request smoke used `/up`, `/`, `/archive`, `/home/about`,
-`/home/projects`, `/feed`, and `/404`; all statuses matched. Original
+Storage. All seven request statuses matched baseline. Original
 `rails/all` RSS was `161328 KB`; patched baseline RSS was `131552 KB`; the
 boot-pruned candidate was `126656 KB`. Total saving was `34672 KB`
 (`33.9 MiB`, `21.5%`), so the `40%` target remains open. Artifacts:

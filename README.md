@@ -6,7 +6,7 @@ Find out how much memory your Rails app can save by loading less code at boot, a
 
 ## What did it save on a real app?
 
-On a production Rails application, the profile kept every Rails framework. It deferred application eager loading and loaded Active Record before serving the first request. The Linux arm64 rehearsal used Ruby 4.0.10, Rails 8.1.4.1 and synthetic data. Each run exercised 83 requests including an authenticated session, then two jobs and Rake tasks.
+In the v0.2.0 rehearsal on a production Rails application, the profile kept every Rails framework. It deferred application eager loading and loaded Active Record before serving the first request. The Linux arm64 rehearsal used Ruby 4.0.10, Rails 8.1.4.1 and synthetic data. Each run exercised 83 requests including an authenticated session, then two jobs and Rake tasks.
 
 | Per process, median of five runs | Baseline | With profile | Saved |
 | --- | ---: | ---: | ---: |
