@@ -235,6 +235,9 @@ module RailsDependencyPruner
       def production_evidence_errors
         errors = []
         errors << "production verify requires a schema 3 profile" unless profile.schema_version == 3
+        if !ReleaseEnvironment.complete?(profile.payload["environment"])
+          errors << "production verify requires a complete deployment environment"
+        end
         errors << "production verify requires a version 2 coverage manifest" unless coverage_manifest&.version == 2
         if coverage_manifest&.rails_env != "production"
           errors << "production verify requires rails_env: production in the coverage manifest"

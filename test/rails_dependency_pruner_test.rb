@@ -8,6 +8,8 @@ require "yaml"
 require_relative "test_helper"
 
 class RailsDependencyPrunerTest < Minitest::Test
+  include ReleaseProfileFixture
+
   ROOT = Pathname.new(__dir__).join("..").expand_path
   FAKE_RAILS_ROOT = ROOT.join("test/fixtures/fake_rails")
   FAKE_APP_ROOT = ROOT.join("test/fixtures/fake_app")
@@ -7174,11 +7176,12 @@ class RailsDependencyPrunerTest < Minitest::Test
       early_stdout, early_stderr, early_status = Open3.capture3(
         {
           "RAILS_ENV" => "production",
+          "BUNDLE_GEMFILE" => ENV.fetch("BUNDLE_GEMFILE", ROOT.join("Gemfile").to_s),
           "RAILS_DEPENDENCY_PRUNER_PROFILE" => profile_path,
           "RAILS_DEPENDENCY_PRUNER_MODE" => "production",
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => approved.fetch("profile_id"),
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-I#{ROOT.join("lib")}",
         "-e",
         <<~RUBY,
@@ -8621,7 +8624,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => payload.fetch("profile_id"),
           "RUBYLIB" => [dir, ROOT.join("lib").to_s].join(File::PATH_SEPARATOR),
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-e",
         <<~RUBY
           require "rails_dependency_pruner/early_boot"
@@ -8680,7 +8683,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => payload.fetch("profile_id"),
           "RUBYLIB" => [dir, ROOT.join("lib").to_s].join(File::PATH_SEPARATOR),
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-e",
         <<~RUBY
           require "rails_dependency_pruner/early_boot"
@@ -8750,7 +8753,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PHASE" => "manual_app_use",
           "RUBYLIB" => [dir, ROOT.join("lib").to_s].join(File::PATH_SEPARATOR),
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-e",
         <<~RUBY
           require "json"
@@ -8808,7 +8811,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => payload.fetch("profile_id"),
           "RUBYLIB" => [dir, ROOT.join("lib").to_s].join(File::PATH_SEPARATOR),
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-e",
         <<~RUBY
           require "json"
@@ -9232,7 +9235,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PROFILE" => profile_path,
           "RAILS_DEPENDENCY_PRUNER_MODE" => "production",
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-I#{ROOT.join("lib")}",
         "-e",
         <<~RUBY
@@ -9264,7 +9267,7 @@ class RailsDependencyPrunerTest < Minitest::Test
             "RAILS_DEPENDENCY_PRUNER_MODE" => mode,
             "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => payload.fetch("profile_id"),
           },
-          RUBY,
+          RUBY, "-rbundler/setup",
           "-I#{ROOT.join("lib")}",
           "-e",
           <<~RUBY
@@ -9298,7 +9301,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => payload.fetch("profile_id"),
           "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => output_path,
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-I#{ROOT.join("lib")}",
         "-I#{dir}",
         "-e",
@@ -9356,7 +9359,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => payload.fetch("profile_id"),
           "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => output_path,
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-I#{ROOT.join("lib")}",
         "-I#{dir}",
         "-e",
@@ -9422,7 +9425,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_MODE" => "boot_prune",
           "RAILS_DEPENDENCY_PRUNER_EVENT_LOG" => event_log_path,
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-I#{ROOT.join("lib")}",
         "-I#{dir}",
         "-e",
@@ -9480,7 +9483,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => payload.fetch("profile_id"),
           "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => output_path,
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-I#{ROOT.join("lib")}",
         "-I#{dir}",
         "-e",
@@ -9533,7 +9536,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => payload.fetch("profile_id"),
           "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => output_path,
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-I#{ROOT.join("lib")}",
         "-I#{dir}",
         "-e",
@@ -9584,7 +9587,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => payload.fetch("profile_id"),
           "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => output_path,
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-I#{ROOT.join("lib")}",
         "-I#{dir}",
         "-e",
@@ -9636,7 +9639,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => payload.fetch("profile_id"),
           "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => output_path,
         },
-        RUBY,
+        RUBY, "-rbundler/setup",
         "-I#{ROOT.join("lib")}",
         "-I#{dir}",
         "-e",
@@ -12025,14 +12028,15 @@ class RailsDependencyPrunerTest < Minitest::Test
     end
 
     def approved_early_boot_profile(payload)
-      payload = {
+      context = deployment_context(Dir.pwd, rails_env: ENV["RAILS_ENV"] || ENV["RACK_ENV"] || "development")
+      payload = context.merge(
         "schema_version" => 3,
         "profile_id" => nil,
-        "fingerprints" => { "profile_id" => nil },
         "safety" => {
           "production_allowed" => true,
+          "verifier_version" => RailsDependencyPruner::VERSION,
         },
-      }.merge(payload)
+      ).merge(payload)
       RailsDependencyPruner::ProfileSchema.set_profile_id(payload, RailsDependencyPruner::Profile.new(payload).digest)
       payload
     end

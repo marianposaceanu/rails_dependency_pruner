@@ -56,7 +56,7 @@ module RailsDependencyPruner
       new(
         frameworks: frameworks,
         paths: frameworks.to_h { |framework| [framework, root.join(framework)] },
-        version: nil,
+        version: root.join("RAILS_VERSION").file? ? root.join("RAILS_VERSION").read.strip : nil,
         label: root.to_s,
       )
     end

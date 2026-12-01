@@ -61,6 +61,7 @@ module RailsDependencyPruner
         compare(errors, "environment.rails_env", profile.payload.dig("environment", "rails_env"), context.environment_context.fetch("rails_env"))
         compare(errors, "environment.bundle_without", profile.payload.dig("environment", "bundle_without"), context.environment_context.fetch("bundle_without"))
         compare(errors, "environment.bundle_with", profile.payload.dig("environment", "bundle_with"), context.environment_context.fetch("bundle_with"))
+        compare(errors, "environment.ruby_vm_settings", profile.payload.dig("environment", "ruby_vm_settings"), context.environment_context["ruby_vm_settings"])
         context.fingerprints_context.each do |key, value|
           next if key == "profile_id"
 

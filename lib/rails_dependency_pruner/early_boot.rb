@@ -802,32 +802,41 @@ module RailsDependencyPruner
         raise UnsafeProfileError, "rails_dependency_pruner #{@mode} mode requires a valid unexpected_event_policy"
       end
 
+      require_relative "version"
+      if payload["schema_version"] != 3 || payload.dig("tool", "version") != VERSION
+        raise UnsafeProfileError, "Pinned modes require a schema 3 profile planned by rails_dependency_pruner #{VERSION}"
+      end
+      if payload.dig("safety", "production_allowed") && payload.dig("safety", "verifier_version") != VERSION
+        raise UnsafeProfileError, "Approved profiles require verification by rails_dependency_pruner #{VERSION}"
+      end
+
       verify_deployed_source!(payload)
       true
     end
 
     def verify_deployed_source!(payload)
-      fingerprints = payload.fetch("fingerprints", {})
-      return unless fingerprints["source_manifest_sha256"]
-
+      expected = payload.dig("fingerprints", "source_manifest_sha256")
+      if !expected.is_a?(String) || !expected.match?(/\Asha256:[0-9a-f]{64}\z/)
+        raise UnsafeProfileError, "Pinned modes require a deployment source fingerprint"
+      end
       require_relative "fingerprint"
       current = Fingerprint.new(app_root: @app_root).source_manifest_sha256
-      if current != fingerprints["source_manifest_sha256"]
+      if current != expected
         raise UnsafeProfileError, "Deployed application source differs from the profile fingerprint"
       end
-      environment = payload.fetch("environment", {})
-      actual = {
-        "ruby_version" => RUBY_VERSION,
-        "platform" => RUBY_PLATFORM,
-        "rails_version" => Gem.loaded_specs["railties"]&.version&.to_s,
-        "rails_env" => ENV["RAILS_ENV"] || ENV["RACK_ENV"] || "development",
-        "bundle_with" => ENV["BUNDLE_WITH"],
-        "bundle_without" => ENV["BUNDLE_WITHOUT"],
-      }
-      actual.each do |key, value|
-        next unless environment.key?(key)
-        next if key == "rails_version" && value.nil?
-        if environment[key] != value
+
+      require_relative "release_environment"
+      environment = payload["environment"]
+      if !ReleaseEnvironment.complete?(environment)
+        raise UnsafeProfileError, "Pinned modes require a complete deployment environment"
+      end
+      actual = ReleaseEnvironment.current(
+        rails_version: Gem.loaded_specs["railties"]&.version&.to_s,
+        rails_env: ENV["RAILS_ENV"] || ENV["RACK_ENV"] || "development",
+      )
+      keys = ReleaseEnvironment::REQUIRED_KEYS + ["ruby_vm_settings"]
+      keys.each do |key|
+        if environment[key] != actual[key]
           raise UnsafeProfileError, "Deployment environment differs from the profile: #{key}"
         end
       end

@@ -5,6 +5,8 @@ require "open3"
 require "json"
 
 class RolloutRuntimeTest < Minitest::Test
+  include ReleaseProfileFixture
+
   LIB = File.expand_path("../lib", __dir__)
 
   def setup
@@ -46,7 +48,7 @@ class RolloutRuntimeTest < Minitest::Test
     @profile = RailsDependencyPruner::Profile.new(
       "schema_version" => 3,
       "mode" => "boot_prune",
-      "fingerprints" => RailsDependencyPruner::Fingerprint.new(app_root: @app).to_h,
+      **deployment_context(@app, rails_env: "test"),
       "pruning" => { "disabled_railties" => ["action_cable/engine"] },
       "extreme_boot" => { "lazy_gems" => ["rack-mini-profiler"] },
       "expected_events" => [{ "action" => "pruned_railtie", "phase" => "boot", "path" => "action_cable/engine" }],
@@ -87,7 +89,42 @@ class RolloutRuntimeTest < Minitest::Test
     assert_includes error, "Deployed application source differs"
   end
 
+  def test_legacy_approved_schema_is_rejected_with_its_correct_pin
+    @profile.payload["schema_version"] = 2
+    @profile.payload["safety"] = { "production_allowed" => true }
+    assert_rejected_profile("production", "require a schema 3 profile")
+    assert_equal 2, RailsDependencyPruner::Profile.load(@profile_path).schema_version
+  end
+
+  def test_old_verifier_cannot_authorize_current_release
+    @profile.payload["safety"] = { "production_allowed" => true, "verifier_version" => "0.1.0" }
+    assert_rejected_profile("production", "require verification by")
+  end
+
+  def test_draft_canary_requires_source_fingerprint
+    @profile.payload["fingerprints"].delete("source_manifest_sha256")
+    assert_rejected_profile("canary", "require a deployment source fingerprint")
+  end
+
+  def test_draft_canary_requires_complete_environment
+    @profile.payload["environment"].delete("platform")
+    assert_rejected_profile("canary", "require a complete deployment environment")
+  end
+
+  def test_deployment_rejects_different_vm_tuning
+    @profile.payload["environment"]["ruby_vm_settings"] = { "RUBY_GC_HEAP_GROWTH_FACTOR" => "1.01" }
+    assert_rejected_profile("canary", "Deployment environment differs from the profile: ruby_vm_settings")
+  end
+
   private
+
+  def assert_rejected_profile(mode, message)
+    RailsDependencyPruner::ProfileSchema.set_profile_id(@profile.payload, @profile.digest)
+    @profile.write(@profile_path)
+    _, error, status = run_app(mode)
+    refute status.success?
+    assert_includes error, message
+  end
 
   def probe(mode, rollback: false)
     stdout, error, status = run_app(mode, rollback: rollback)

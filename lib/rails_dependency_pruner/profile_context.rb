@@ -9,6 +9,7 @@ require_relative "app_usage"
 require_relative "rails_source"
 require_relative "source_digest"
 require_relative "version"
+require_relative "release_environment"
 require_relative "coverage_manifest"
 require_relative "feature_catalog"
 require_relative "fingerprint"
@@ -118,15 +119,7 @@ module RailsDependencyPruner
     end
 
     def environment_context
-      {
-        "ruby_version" => ruby_context.fetch("version"),
-        "rails_version" => rails_context.fetch("version"),
-        "bundler_version" => bundler_version,
-        "platform" => ruby_context.fetch("platform"),
-        "rails_env" => rails_env,
-        "bundle_without" => ENV["BUNDLE_WITHOUT"],
-        "bundle_with" => ENV["BUNDLE_WITH"],
-      }
+      ReleaseEnvironment.current(rails_version: rails_source.version, rails_env: rails_env)
     end
 
     def fingerprints_context
