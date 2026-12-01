@@ -185,7 +185,7 @@ Tighter heap growth --> fewer spare slots
                           +--> slots can fill sooner --> more frequent GC
 ```
 
-The rehearsal set Ruby's heap growth factor to 1.1 and its free-slot goal ratio to 0.18 in **both** variants. In an earlier tuning experiment, the profiled process used 6.51 MiB less RSS and ran six more collections than with the image defaults. [Heap settings and measurements](docs/research/ruby-performance.md#4-tune-gc-using-pool-pressure-and-a-memory-budget)
+Ruby applied the heap growth factor of 1.1 in both variants. It ignored the requested free-slot goal of 0.18 because the default minimum was 0.20. With the smaller growth factor, the profiled process in an earlier experiment used 6.51 MiB less RSS and ran six more collections than with the image defaults. [Which settings Ruby accepted](docs/research/ruby-heap-settings.md) · [Heap measurements](docs/research/ruby-performance.md#4-tune-gc-using-pool-pressure-and-a-memory-budget)
 
 </details>
 

@@ -36,7 +36,7 @@ Savings fell from 25.34 MiB immediately after boot to 10.98 MiB after the reques
 
 ## Linux arm64
 
-The deployment image used Ruby 4.0.10, Rails 8.1.4.1 and YJIT. In the GC tuning experiment, both baseline and candidate used the same two interpreter settings. The approved profile disabled eager loading and warmed Active Record.
+The deployment image used Ruby 4.0.10, Rails 8.1.4.1 and YJIT. Both sides requested the same GC settings. Ruby applied the growth factor of 1.1 and kept its default free-slot goal of 0.40. The approved profile disabled eager loading and warmed Active Record.
 
 | Measure | Baseline | Approved production |
 | --- | ---: | ---: |
@@ -53,16 +53,16 @@ The deployment image used Ruby 4.0.10, Rails 8.1.4.1 and YJIT. In the GC tuning 
 
 The approved profile saved 9.35 MiB (6.15%) in the request benchmark and 12.51 MiB (7.82%) through authenticated requests, local jobs, tasks and final GC. These are medians from five fresh processes per variant. Every measured process reported active YJIT after Rails initialization. Profile verification checked Ruby engine, patchlevel, revision, effective startup YJIT, GC settings, application, and bundle fingerprints. The 83-request canary observed zero unexpected events. Both artifacts in the rollout patch passed `git apply --check` and applied. A production boot with the profile pin served the workload, and rollback restored the app's eager-loading setting.
 
-A separate same-source controlled experiment compared default Ruby GC settings with the two settings above. Each row represents five fresh processes per variant.
+A separate same-source controlled experiment compared the image defaults with a smaller heap growth factor. Each row represents five fresh processes per variant.
 
 | GC settings | Approved request RSS saved | Full workload RSS saved | Full production GC time | Full production collections |
 | --- | ---: | ---: | ---: | ---: |
 | Image defaults | 5.34 MiB | 4.50 MiB | 101.36 ms | 11 |
-| Growth factor 1.1, free slots goal ratio 0.18 | 9.80 MiB | 12.50 MiB | 123.87 ms | 17 |
+| Growth factor 1.1, effective free-slot goal 0.40 | 9.80 MiB | 12.50 MiB | 123.87 ms | 17 |
 
-Tuning the heap reduced full-workload candidate RSS by 6.51 MiB and cost 22.51 ms of GC time compared with the untuned candidate. The baselines also used their row's settings. The gem leaves both settings under deployment control.
+Tuning the heap reduced full-workload candidate RSS by 6.51 MiB and cost 22.51 ms of GC time compared with the untuned candidate. The baselines also used their row's settings. The requested goal of 0.18 was below the default minimum of 0.20 and Ruby ignored it. [Target interpreter diagnostics](research/ruby-heap-settings.md)
 
-A separate allocator experiment found that early `GC.compact` could increase memory in this workload. Among seven Linux trials it produced full-workload candidate RSS from about 146 to 168 MiB. Calling `Process.warmup` after initialization also increased memory in the three runs tested. The reference profile uses neither operation. The two Ruby GC settings above are explicit benchmark inputs. They affect the balance between memory, collection frequency and CPU time, and should be measured on each application's workload.
+A separate allocator experiment found that early `GC.compact` could increase memory in this workload. Among seven Linux trials it produced full-workload candidate RSS from about 146 to 168 MiB. Calling `Process.warmup` after initialization also increased memory in the three runs tested. The reference profile uses neither operation. The GC environment values above are explicit benchmark inputs. They affect the balance between memory, collection frequency and CPU time, and should be measured on each application's workload.
 
 ## Linux preloaded Puma cluster
 

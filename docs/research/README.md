@@ -6,6 +6,7 @@ Each experiment names its control, Ruby and Rails versions, workload and sample 
 | --- | --- |
 | Is v0.5.0 ready for a production canary? | [Peak server memory, latency and outstanding live checks](production-puma-0.5.0.md) |
 | Can preparing the Ruby heap before Puma forks save more memory? | [Pre-fork warmup, private dirty pages and p99](production-puma-0.5.0.md#preparing-the-master-before-fork) |
+| Did Ruby apply the requested GC settings? | [Validated ratio bounds and how to see startup diagnostics](ruby-heap-settings.md) |
 | Can unused Rails engines be omitted safely? | [Six public boot configurations, generated railties and a route-loss counterexample](optional-railties.md) |
 | Does precompiled Ruby bytecode help a real Rails boot? | [Cache build, 12 process samples and the RSS cost](precompiled-rails-boot.md) |
 | What improved when the release warmed routes and reused static filenames? | [v0.3.0 versus v0.2.1](reviewed-request-paths.md) · [All 12 process samples](request-path-samples.md) |

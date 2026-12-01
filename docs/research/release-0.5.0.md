@@ -4,7 +4,7 @@
 
 ## Workload and controls
 
-The rehearsal used an isolated release copy, CRuby 4.0.10, Rails 8.1.4.1, Linux arm64, Bootsnap 1.26.2 and synthetic data. Both sides used the same locked bundle with Bootsnap available, YJIT, `RUBY_GC_HEAP_GROWTH_FACTOR=1.1` and `RUBY_GC_HEAP_FREE_SLOTS_GOAL_RATIO=0.18`. Ordinary Rails booted with the pruner disabled. Every measured production process used the approved profile ID. These measurements cover an isolated app and the workload described here.
+The rehearsal used an isolated release copy, CRuby 4.0.10, Rails 8.1.4.1, Linux arm64, Bootsnap 1.26.2 and synthetic data. Both sides used the same locked bundle with Bootsnap available, YJIT, `RUBY_GC_HEAP_GROWTH_FACTOR=1.1` and `RUBY_GC_HEAP_FREE_SLOTS_GOAL_RATIO=0.18`. Ruby accepted the growth factor of 1.1 and ignored the requested free-slot goal of 0.18. Its default minimum was 0.20. Ordinary Rails booted with the pruner disabled. Every measured production process used the approved profile ID. These measurements cover an isolated app and the workload described here. [Target interpreter diagnostics](ruby-heap-settings.md)
 
 Five fresh processes per side ran in alternating order. Each served eight reviewed requests ten times, completed three authenticated requests, then ran two jobs and Rake tasks. The request-only latency comparison used a separate five processes per side. The two sides shared each comparison's instrumentation and assertions.
 
