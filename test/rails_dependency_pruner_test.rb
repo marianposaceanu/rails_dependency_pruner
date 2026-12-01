@@ -7338,6 +7338,9 @@ class RailsDependencyPrunerTest < Minitest::Test
       FileUtils.cp_r(FAKE_APP_ROOT, app_root)
       profile_path = File.join(dir, "profile.json")
 
+      coverage_path = File.join(dir, "coverage.yml")
+      File.write(coverage_path, { "requests" => ["GET /catalog?q=1", "HEAD /catalog", "POST /publish"] }.to_yaml)
+
       stdout, stderr, status = Open3.capture3(
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
@@ -7352,6 +7355,9 @@ class RailsDependencyPrunerTest < Minitest::Test
         profile_path,
         "--disable-eager-load",
         "--warm-active-record",
+        "--warm-router",
+        "--cache-static-paths",
+        "--coverage", coverage_path,
         "--skip-railties",
         "action_mailbox/engine,active_storage/engine",
         "--lazy-requires",
@@ -7367,12 +7373,16 @@ class RailsDependencyPrunerTest < Minitest::Test
       payload = JSON.parse(stdout)
       assert_equal true, payload.dig("extreme_boot", "disable_eager_load")
       assert_equal true, payload.dig("extreme_boot", "warm_active_record")
+      assert_equal true, payload.dig("extreme_boot", "warm_router")
+      assert_equal ["/catalog"], payload.dig("extreme_boot", "static_file_paths")
       assert_equal %w[action_mailbox/engine active_storage/engine], payload.dig("extreme_boot", "skip_railties")
       assert_equal ["action_mailbox/mail_ext"], payload.dig("extreme_boot", "lazy_require_paths")
       assert_equal %w[faker pdf-reader ruby-vips], payload.dig("extreme_boot", "lazy_gems")
       assert_equal %w[faker pdf-reader ruby-vips], payload.fetch("lazy_gems").keys.sort
       assert_equal %w[action_mailbox active_storage], payload.dig("extreme_boot", "config_namespace_stubs")
       transform_ids = payload.fetch("transforms").map { |transform| transform.fetch("id") }
+      assert_includes transform_ids, "warm_router"
+      assert_includes transform_ids, "cache_static_paths"
       assert_includes transform_ids, "disable_eager_load"
       assert_includes transform_ids, "skip_railtie:action_mailbox/engine"
       assert_includes transform_ids, "skip_railtie:active_storage/engine"

@@ -70,6 +70,18 @@ module RailsDependencyPruner
       )
       boot_plan_payload = boot_plan&.to_h || {}
       extreme_boot_payload = normalize_extreme_boot(extreme_boot)
+      tunes_requests = extreme_boot_payload["warm_router"] || extreme_boot_payload["cache_static_paths"]
+      retains_action_pack = Array(boot_plan_payload["required_frameworks"]).include?("actionpack")
+      if tunes_requests && !retains_action_pack
+        raise ArgumentError, "Router warmup and static path caching require a plan retaining Action Pack"
+      end
+      if extreme_boot_payload.delete("cache_static_paths")
+        require_relative "static_file_paths"
+        paths = StaticFilePaths.reviewed_paths(context.coverage_manifest&.request_entries || [])
+        raise ArgumentError, "--cache-static-paths requires reviewed literal GET or HEAD request paths" if paths.empty?
+
+        extreme_boot_payload["static_file_paths"] = paths
+      end
       if extreme_boot_payload["warm_active_record"]
         retained = Array(boot_plan_payload["required_frameworks"]).include?("activerecord")
         raise ArgumentError, "--warm-active-record requires a plan retaining Active Record" unless retained
@@ -170,6 +182,8 @@ module RailsDependencyPruner
         "lazy_gems" => lazy_gems,
         "config_namespace_stubs" => skip_railties.filter_map { |railtie| EXTREME_CONFIG_NAMESPACES[railtie] }.uniq.sort,
       }
+      settings["cache_static_paths"] = true if extreme_boot[:cache_static_paths] || extreme_boot["cache_static_paths"]
+      settings["warm_router"] = true if extreme_boot[:warm_router] || extreme_boot["warm_router"]
       settings["warm_active_record"] = true if extreme_boot[:warm_active_record] || extreme_boot["warm_active_record"]
       settings
     end

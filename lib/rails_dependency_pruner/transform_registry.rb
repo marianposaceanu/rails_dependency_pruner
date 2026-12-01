@@ -62,6 +62,29 @@ module RailsDependencyPruner
     LAZY_GEM_POLICIES = GEM_POLICIES.to_h.freeze
 
     STATIC_DEFINITIONS = {
+      "warm_router" => {
+        "kind" => "routes", "risk" => "low",
+        "description" => "Initialize the Rails route matcher after application initialization",
+        "source" => "extreme_boot.warm_router",
+        "expected_memory_effect" => "Move route table construction before traffic so preloaded workers can share it",
+        "required_static_evidence" => ["retained Action Pack"],
+        "required_runtime_evidence" => ["boot and first request latency"],
+        "required_coverage" => ["requests"], "allowed_phases" => ["boot"],
+        "disallowed_events" => ["unexpected boot events"],
+        "rollback" => "Restart with the disable switch",
+        "production_rule" => "Measure a pinned profile with reviewed routes and startup headroom",
+      },
+      "cache_static_paths" => {
+        "kind" => "middleware", "risk" => "low",
+        "description" => "Reuse rooted static filenames for reviewed paths",
+        "source" => "extreme_boot.static_file_paths",
+        "expected_memory_effect" => "Trade a bounded immutable path table for fewer request allocations",
+        "required_static_evidence" => ["retained Action Pack"],
+        "required_runtime_evidence" => ["measured requests"], "required_coverage" => ["requests"],
+        "allowed_phases" => ["request"], "disallowed_events" => ["unexpected request events"],
+        "rollback" => "Restart with the disable switch",
+        "production_rule" => "Measure baseline and candidate with the same reviewed requests",
+      },
       "disable_eager_load" => {
         "kind" => "eager_load",
         "risk" => "medium",
@@ -189,6 +212,8 @@ module RailsDependencyPruner
           )
         end
 
+        transforms << static_transform("warm_router") if extreme_boot["warm_router"] == true
+        transforms << static_transform("cache_static_paths") if Array(extreme_boot["static_file_paths"]).any?
         transforms << static_transform("disable_eager_load") if extreme_boot["disable_eager_load"] == true
 
         Array(extreme_boot["skip_railties"]).each do |railtie|

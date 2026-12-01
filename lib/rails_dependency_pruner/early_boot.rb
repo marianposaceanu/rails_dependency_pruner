@@ -177,6 +177,8 @@ module RailsDependencyPruner
       @loading_lazy_require_paths = Set.new
       @loaded_lazy_require_paths = Set.new
       @disable_eager_load = payload.dig("extreme_boot", "disable_eager_load") == true
+      @warm_router = payload.dig("extreme_boot", "warm_router") == true
+      @static_file_paths = Array(payload.dig("extreme_boot", "static_file_paths"))
       @warm_active_record = payload.dig("extreme_boot", "warm_active_record") == true
       @config_namespace_stubs = config_namespace_stubs(payload)
       @lazy_constant_policies = lazy_constant_policies(payload)
@@ -692,12 +694,19 @@ module RailsDependencyPruner
             around_perform { |_job, block| EarlyBoot.with_phase("job", &block) }
           end
         end
-        config.after_initialize { EarlyBoot.boot_finished! }
+        config.after_initialize { |app| EarlyBoot.boot_finished!(app) }
       end
       const_set(:PhaseRailtie, railtie)
     end
 
-    def boot_finished!
+    def boot_finished!(app = nil)
+      if app && blocking?
+        app.routes.router.eager_load! if @warm_router
+        if @static_file_paths.any? && app.config.public_file_server.enabled
+          require_relative "static_file_paths"
+          StaticFilePaths.install!(app.paths["public"].first, @static_file_paths)
+        end
+      end
       @boot_finished = true
     end
 

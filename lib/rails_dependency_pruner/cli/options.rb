@@ -118,13 +118,7 @@ module RailsDependencyPruner
           parser.on("--runtime-evidence PATHS", "Comma-separated runtime evidence JSON files") { |paths| options[:runtime_evidence_paths] = split_csv(paths) }
           parser.on("--coverage PATH", "Coverage manifest used for deterministic profile context") { |path| options[:coverage_path] = path }
           parser.on("--mode MODE", "Profile mode") { |mode| options[:mode] = mode }
-          parser.on("--disable-eager-load", "Add an extreme boot setting to disable eager load") { options[:disable_eager_load] = true }
-          parser.on("--warm-active-record", "Resolve retained ActiveRecord::Base at boot when eager loading is disabled") do
-            options[:warm_active_record] = true
-          end
-          parser.on("--skip-railties PATHS", "Comma-separated railties to skip in extreme boot mode") { |paths| options[:skip_railties] = split_csv(paths) }
-          parser.on("--lazy-requires PATHS", "Comma-separated require paths to defer in extreme boot mode") { |paths| options[:lazy_require_paths] = split_csv(paths) }
-          parser.on("--lazy-gems NAMES", "Comma-separated gems to defer during Bundler.require") { |names| options[:lazy_gems] = split_csv(names) }
+          boot_transform_options(parser, options)
           parser.on("--write PATH", "Write deterministic profile") { |path| options[:write_path] = path }
           parser.on("--json", "Print JSON output") { options[:json] = true }
           parser.on("-h", "--help", "Print help") do
@@ -202,13 +196,7 @@ module RailsDependencyPruner
           parser.on("--frameworks NAMES", "Comma-separated Rails framework directories to scan") { |names| options[:frameworks] = split_csv(names) }
           parser.on("--runtime-evidence PATHS", "Comma-separated runtime evidence JSON files") { |paths| options[:runtime_evidence_paths] = split_csv(paths) }
           parser.on("--coverage PATH", "Coverage manifest used for deterministic profile context") { |path| options[:coverage_path] = path }
-          parser.on("--disable-eager-load", "Add an extreme boot setting to disable eager load") { options[:disable_eager_load] = true }
-          parser.on("--warm-active-record", "Resolve retained ActiveRecord::Base at boot when eager loading is disabled") do
-            options[:warm_active_record] = true
-          end
-          parser.on("--skip-railties PATHS", "Comma-separated railties to skip in extreme boot mode") { |paths| options[:skip_railties] = split_csv(paths) }
-          parser.on("--lazy-requires PATHS", "Comma-separated require paths to defer in extreme boot mode") { |paths| options[:lazy_require_paths] = split_csv(paths) }
-          parser.on("--lazy-gems NAMES", "Comma-separated gems to defer during Bundler.require") { |names| options[:lazy_gems] = split_csv(names) }
+          boot_transform_options(parser, options)
           parser.on("--json", "Print JSON output") { options[:json] = true }
           parser.on("-h", "--help", "Print help") do
             puts parser
@@ -631,6 +619,18 @@ module RailsDependencyPruner
       end
 
       private
+        def boot_transform_options(parser, options)
+          parser.on("--disable-eager-load", "Add an extreme boot setting to disable eager load") { options[:disable_eager_load] = true }
+          parser.on("--warm-router", "Prepare the retained Rails route matcher before readiness") { options[:warm_router] = true }
+          parser.on("--cache-static-paths", "Reuse static-file path strings for reviewed GET and HEAD routes") { options[:cache_static_paths] = true }
+          parser.on("--warm-active-record", "Resolve retained ActiveRecord::Base at boot when eager loading is disabled") do
+            options[:warm_active_record] = true
+          end
+          parser.on("--skip-railties PATHS", "Comma-separated railties to skip in extreme boot mode") { |paths| options[:skip_railties] = split_csv(paths) }
+          parser.on("--lazy-requires PATHS", "Comma-separated require paths to defer in extreme boot mode") { |paths| options[:lazy_require_paths] = split_csv(paths) }
+          parser.on("--lazy-gems NAMES", "Comma-separated gems to defer during Bundler.require") { |names| options[:lazy_gems] = split_csv(names) }
+        end
+
         def split_csv(value)
           value.split(",").map(&:strip).reject(&:empty?)
         end
