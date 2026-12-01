@@ -31,6 +31,31 @@ Four alternating pairs compared the released and lower-memory approved profiles 
 
 Throughput fell **10.9%** and warm p99 rose **1.53 ms** on this host. The server cgroup combines the master, both workers and memory Linux charges to their cgroup. Per-process RSS includes shared pages in each process that maps them. The 170.41 MiB reduction in cluster peak and the 34.05 MiB reduction in single-process post-GC RSS answer different capacity questions. These short synthetic runs support a limited live canary with the target app's traffic, worker turnover and latency budget. [Linux cgroup memory accounting](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files) · [Production rollout checks](../production-readiness.md)
 
+## When do workers cross 100 MB?
+
+**Start the next investigation at the first HTTP requests in a fresh Puma worker.** All eight workers in the short test started below the 95.37 MiB budget with the approved lower-memory profile. All eight were above budget after the cluster had served 129 requests. Each worker gained 18.28–20.18 MiB of RSS. The same image with ordinary Rails also grew during this window, starting from a higher baseline.
+
+| Server and requests per cluster | Worker RSS at readiness | Worker RSS after traffic | Paired RSS growth | Paired private dirty growth |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary Rails, 129 | 109.89 MiB | 125.41 MiB | +15.48 MiB | +31.54 MiB |
+| Approved profile, 129 | 93.80 MiB | 112.66 MiB | **+19.00 MiB** | +36.81 MiB |
+| Approved profile, 10,305 | 93.69 MiB | 122.19 MiB | **+28.44 MiB** | +45.73 MiB |
+
+Each row covers four fresh two-worker boots and reports medians across the eight workers. Growth pairs the same worker's PID at readiness and after traffic within each boot. The two request counts used separate boots with the same lower-memory server image, eight reviewed request types, eight clients and observer image. The response checks matched across both lengths, and all profiled processes reported the expected pin with zero unexpected events. The short run reproduced about two thirds of the longer run's median RSS growth. A shared page becoming private can raise private dirty memory without adding a resident page to that worker. [Process memory sampling](../../script/puma_workload.rb) · [Linux page accounting](https://docs.kernel.org/filesystems/proc.html)
+
+**Next experiment.** Take snapshots at readiness, after each worker's first response, after one rotation through the reviewed requests, and after repeated traffic. Group newly loaded files by gem. Alongside RSS and private dirty pages, record Ruby heap occupancy per size pool and jemalloc's allocated, active and resident bytes. In a separate diagnostic replay, trace allocations across the interval and follow objects that survive a full GC back to their owner. The combined evidence can distinguish a dependency or cache that stays resident from temporary request work or pages that workers stop sharing. [Ruby heap counters](https://docs.ruby-lang.org/en/4.0/GC.html#method-c-stat_heap) · [jemalloc statistics](https://jemalloc.net/jemalloc.3.html#stats.allocated)
+
+Test one change against the largest persistent owner, such as deferring a whole dependency to the workload that uses it or bounding a cache. Repeat the uninstrumented full workload and compare per-process RSS, cluster peak, throughput and warm p99. A Spinel follow-up makes sense if the native representation can displace a measured Ruby structure large enough to matter. [Previous native candidate](spinel-template-path.md#which-code-is-large-enough-to-matter)
+
+For throughput, the next comparison is YJIT off versus on with the same jemalloc and GC settings. The previous 10.9% difference covered changes to all three. Holding two fixed will show how many requests per second YJIT recovers and what they cost in MiB. [YJIT memory experiments](ruby-performance.md#5-account-for-jit-memory-on-sustained-traffic)
+
+To reproduce the short comparison, use the lower-memory rehearsal built below. The longer comparison uses `--rounds 160`.
+
+```sh
+script/verify_puma_peak tmp/memory-rehearsal --observer-image ruby:4.0.10-slim \
+  --runs 4 --rounds 1 --output tmp/puma-first-requests
+```
+
 ## What else did we try?
 
 - **A native Rails method.** Spinel compiled a frequently called Action View helper. Against a Ruby control with the same loader, native RSS increased in all 12 matched groups. [Source, parity checks and native RSS](spinel-template-path.md)

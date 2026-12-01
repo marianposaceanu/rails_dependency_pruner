@@ -32,6 +32,8 @@ Five fresh processes per side used Ruby 4.0.10, Rails 8.1.4.1 and the same GC se
 
 With two Puma workers under HTTP traffic, the lower-memory setup cut peak server memory from **370.44 to 200.03 MiB** and served **10.9% fewer requests per second**. Compiling a Rails template helper with Spinel increased single-process RSS in all 12 matched comparisons, so the gem uses the Ruby implementation. [HTTP throughput and p99](docs/research/100mb-rss.md#what-did-it-cost-under-http-traffic) · [Spinel experiment](docs/research/spinel-template-path.md)
 
+The workers started under 100 MB. After the cluster served 129 HTTP requests, median worker RSS had grown from **93.80 to 112.66 MiB**. [Why the first requests are the next place to investigate](docs/research/100mb-rss.md#when-do-workers-cross-100-mb)
+
 ## How it works
 
 ```text

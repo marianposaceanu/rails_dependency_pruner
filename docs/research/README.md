@@ -6,6 +6,7 @@ Each experiment names its control, Ruby and Rails versions, workload and sample 
 | --- | --- |
 | Is v0.5.0 ready for a production canary? | [Peak server memory, latency and outstanding live checks](production-puma-0.5.0.md) |
 | Can this Rails process fit in 100 MB? | [Five server configurations, the RSS gap and the throughput cost](100mb-rss.md) |
+| Which part of the workload should we investigate next? | [Worker RSS before HTTP traffic, after 129 requests and after 10,305](100mb-rss.md#when-do-workers-cross-100-mb) |
 | Does compiling an isolated Rails method with Spinel save memory? | [Rails behavior checks, native calls and 12 paired RSS measurements](spinel-template-path.md) |
 | Can preparing the Ruby heap before Puma forks save more memory? | [Pre-fork warmup, private dirty pages and p99](production-puma-0.5.0.md#preparing-the-master-before-fork) |
 | Did Ruby apply the requested GC settings? | [Validated ratio bounds and how to see startup diagnostics](ruby-heap-settings.md) |
