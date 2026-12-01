@@ -48,6 +48,7 @@ def main():
     parser.add_argument("--linux-image", help="Local Linux image with this application bundle installed")
     parser.add_argument("--no-warm-active-record", dest="warm_active_record", action="store_false",
                         help="Measure the same workload with only --disable-eager-load")
+    parser.add_argument("--noop-railties", action="store_true", help="Generate the reviewed optional railtie markers")
     parser.add_argument("--precompiled-iseq", action="store_true", help="Precompile the locked Bootsnap ISeq cache for the profile")
     parser.add_argument("--warm-router", action="store_true", help="Prepare the Rails route matcher before serving traffic")
     parser.add_argument("--cache-static-paths", action="store_true", help="Reuse static filenames for reviewed paths")
@@ -242,6 +243,8 @@ def main():
         "--command", f"bundle exec ruby {workload}")
     def plan(name):
         warm = ["--warm-active-record"] if args.warm_active_record else []
+        if args.noop_railties:
+            warm.append("--noop-railties")
         if args.precompiled_iseq:
             warm.append("--precompiled-iseq")
         if args.warm_router:
@@ -337,6 +340,7 @@ def main():
         "warm_router": args.warm_router,
         "cache_static_paths": args.cache_static_paths,
         "precompiled_iseq": args.precompiled_iseq,
+        "noop_railties": approved.get("extreme_boot", {}).get("noop_railties", []),
         "ruby_gc_settings": gc_env,
         "workload_yjit_enabled": {name: sorted({row["yjit_enabled"] for row in rows})
                                  for name, rows in samples.items()},
