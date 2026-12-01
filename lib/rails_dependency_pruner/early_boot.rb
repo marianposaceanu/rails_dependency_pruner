@@ -409,7 +409,8 @@ module RailsDependencyPruner
     def emit_event_log(payload)
       return if @event_log_path.to_s.empty?
 
-      File.open(@event_log_path, "a") { |file| file.puts(JSON.generate(payload)) }
+      line = JSON.generate(payload) << "\n"
+      File.open(@event_log_path, "a") { |file| file.write(line) }
     end
 
     def telemetry_payload(event)
