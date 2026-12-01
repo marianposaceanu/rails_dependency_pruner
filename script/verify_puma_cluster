@@ -8,6 +8,7 @@
 #   -v "${PWD}:${PWD}:ro" -v "${prepared}:/prepared:ro" -v "${out}:/evidence:rw" \
 #   -e RAILS_ENV=production -e RACK_ENV=production -e SECRET_KEY_BASE_DUMMY=1 \
 #   -e BUNDLE_DEPLOYMENT=0 "$image" -u DATABASE_URL ruby "$PWD/script/verify_puma_cluster"
+# Both Puma variants use the profile's Ruby GC and YJIT environment.
 # For exploratory measurements of a pinned candidate, append --candidate-canary.
 require "digest"
 require "fileutils"
@@ -74,9 +75,19 @@ def wait_for_workers(socket_path, requests: 0)
   end
 end
 
-def process_memory(master, statuses)
+def ruby_vm_setting?(name)
+  name.start_with?("RUBY_GC_", "RUBY_YJIT_")
+end
+
+def process_memory(master, statuses, vm_settings)
   pids = [master, *statuses.map { |worker| worker.fetch("pid") }]
   pids.map do |pid|
+    startup = File.binread("/proc/#{pid}/environ").split("\0").filter_map do |entry|
+      name, value = entry.split("=", 2)
+      [name, value] if ruby_vm_setting?(name)
+    end.to_h
+    raise "Ruby VM environment differs for Puma PID #{pid}" if startup != vm_settings
+
     data = File.read("/proc/#{pid}/smaps_rollup")
     {
       pid: pid,
@@ -126,7 +137,7 @@ rescue Errno::ESRCH, Errno::ECHILD
   # The boot error is in the Puma log for this run.
 end
 
-def measure(app, mode, run, profile_id, entries)
+def measure(app, mode, run, profile_id, entries, vm_settings:)
   label = "#{run}-#{mode}"
   socket = File.join(File.dirname(app), "control.sock")
   log = File.join(OUTPUT, "#{label}.log")
@@ -142,6 +153,9 @@ def measure(app, mode, run, profile_id, entries)
     "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => profile_id,
     "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => File.join(OUTPUT, "#{label}-%p.json")
   }
+  # Replace the complete set, including settings inherited from the image.
+  ENV.each_key { |name| env[name] = nil if ruby_vm_setting?(name) }
+  env.merge!(vm_settings)
   start = monotonic
   master = Process.spawn(
     env, "bundle", "exec", "puma", "-C", "config/puma.rb",
@@ -150,8 +164,10 @@ def measure(app, mode, run, profile_id, entries)
   )
   workers = wait_for_workers(socket)
   boot_ms = (monotonic - start) * 1000
-  raise "Puma did not preload the application" unless File.read(log).include?("Preloading application")
-  boot_memory = process_memory(master, workers)
+  startup_log = File.read(log)
+  raise "Puma did not preload the application" unless startup_log.include?("Preloading application")
+  ruby_description = startup_log.lines.find { |line| line.include?("Ruby version:") }&.split("Ruby version: ")&.last&.strip
+  boot_memory = process_memory(master, workers, vm_settings)
   _, first_ms, = request(entries.first)
   warmup = traffic(entries, 1)
   start = monotonic
@@ -160,9 +176,9 @@ def measure(app, mode, run, profile_id, entries)
   signatures = samples.group_by(&:first).transform_values { |rows| rows.map(&:last).uniq }
   raise "Responses varied within #{label}" unless signatures.values.all?(&:one?)
   workers = wait_for_workers(socket, requests: samples.size + warmup.size + 1)
-  memory = process_memory(master, workers)
+  memory = process_memory(master, workers, vm_settings)
   {
-    run: run, mode: mode, boot_ms: boot_ms.round(1), first_ms: first_ms.round(2),
+    run: run, mode: mode, ruby: ruby_description, boot_ms: boot_ms.round(1), first_ms: first_ms.round(2),
     requests: samples.size, elapsed_seconds: elapsed.round(3), latency_ms: percentiles(samples.map { |row| row[1] }),
     worker_requests: workers.map { |worker| worker.dig("last_status", "requests_count") },
     boot_pss_kib: boot_memory.sum { |row| row.fetch(:pss_kib) }, memory: memory,
@@ -177,7 +193,11 @@ abort "Unset DATABASE_URL to use the disposable SQLite files" if ENV.key?("DATAB
 profile = JSON.parse(File.read(File.join(SOURCE, PROFILE)))
 approved = profile.dig("safety", "production_allowed") == true
 abort "An approved artifact is required for production" if ACTIVE_MODE == "production" && !approved
-abort "Ruby platform differs from approval" if profile.dig("environment", "platform") != RUBY_PLATFORM
+environment = profile.fetch("environment")
+abort "Ruby platform differs from approval" if environment.fetch("platform") != RUBY_PLATFORM
+abort "Ruby revision differs from approval" if environment.key?("ruby_revision") && environment["ruby_revision"] != RUBY_REVISION
+vm_settings = environment.fetch("ruby_vm_settings", {})
+abort "Unexpected Ruby VM setting" unless vm_settings.keys.all? { |name| ruby_vm_setting?(name) }
 entries = JSON.parse(File.read(File.join(SOURCE, "tmp/coverage.json"))).fetch("requests").fetch("paths")
 abort "Puma workload requires GET routes" if entries.any? { |entry| entry.fetch("method") != "GET" }
 
@@ -186,7 +206,11 @@ MODES.each_with_index do |mode, index|
   result = Dir.mktmpdir("puma-validation-") do |dir|
     app = File.join(dir, "application")
     FileUtils.cp_r(SOURCE, app)
-    measure(app, mode, index + 1, profile.fetch("profile_id"), entries)
+    measure(app, mode, index + 1, profile.fetch("profile_id"), entries, vm_settings: vm_settings)
+  end
+  if environment.key?("startup_yjit_enabled")
+    actual_yjit = result.fetch(:ruby).split.include?("+YJIT")
+    raise "Puma YJIT state differs from approval" if actual_yjit != environment.fetch("startup_yjit_enabled")
   end
   if mode == ACTIVE_MODE
     summaries = result.fetch(:memory).map do |process|
@@ -200,7 +224,14 @@ MODES.each_with_index do |mode, index|
   end
   raise "Response mismatch against baseline" if runs.any? && result.fetch(:routes) != runs.first.fetch(:routes)
   runs << result
-  report = { profile_id: profile.fetch("profile_id"), approved: approved, active_mode: ACTIVE_MODE, clients: CLIENTS, runs: runs }
+  report = {
+    profile_id: profile.fetch("profile_id"),
+    approved: approved,
+    active_mode: ACTIVE_MODE,
+    environment: profile.fetch("environment"),
+    clients: CLIENTS,
+    runs: runs
+  }
   File.write(File.join(OUTPUT, "cluster-report.json"), JSON.pretty_generate(report))
   puts JSON.generate(result.except(:routes))
   STDOUT.flush
