@@ -1,271 +1,249 @@
-#!/usr/bin/env python3
-"""Summarize fresh post-GC CRuby dump_all JSONL heaps in argument order.
+#!/usr/bin/env ruby
+# frozen_string_literal: true
 
-Classification follows recorded class/superclass pointers through singleton and
-included classes. Allocation traces may begin after earlier objects were born.
-Root paths and cuts use the dumped references and class pointers in this snapshot.
-Cuts measure the shallow sizes of objects that lose all visible root paths when
-a whole instance group is omitted. Individual cuts can overlap. RSS and native
-memory outside ObjectSpace require separate measurements.
-"""
-import argparse
-from collections import Counter, defaultdict, deque
-import json
-from pathlib import Path
-import re
+require "set"
+require_relative "heap_dump"
 
+# Analyze each CRuby dump in isolation. Only the aggregate report leaves this object.
+class WarmWorkerHeap
+  TARGETS = {
+    "ActiveRecord::Base" => "record instances", "ActiveRecord::Relation" => "relations",
+    "ActiveModel::AttributeSet" => "attribute sets", "ActionView::Template" => "templates",
+    "ActionView::Template::RawFile" => "other template representations",
+    "ActionView::Template::Renderable" => "other template representations",
+    "ActionView::Template::HTML" => "other template representations",
+    "ActionView::Template::Text" => "other template representations",
+    "ActionView::UnboundTemplate" => "unbound templates",
+    "ActionView::OutputBuffer" => "output buffers", "ActionView::StreamingBuffer" => "streaming buffers",
+    "ActionView::RawOutputBuffer" => "raw buffer wrappers", "ActionView::RawStreamingBuffer" => "raw buffer wrappers",
+    "ActiveSupport::SafeBuffer" => "safe strings", "ActionView::LookupContext" => "lookup contexts",
+    "ActionView::Resolver" => "template resolvers", "ActionView::PathSet" => "view path sets",
+    "ActionView::Base" => "view instances"
+  }.freeze
+  RAILS_GEMS = %w[activerecord activemodel activesupport actionpack actionview activestorage actionmailer
+                  actionmailbox actiontext railties activejob actioncable].to_set.freeze
+  KNOWN_STRUCTS = %w[VM/concurrent_set VM/thread VM/cc_table ractor fiber ObjectTracing/allocation_info_tracer].to_set.freeze
+  ROOT_NAMES = %w[vm global_tbl global_list global_symbols end_proc finalizers machine_context].to_set.freeze
+  VM_TYPES = %w[OBJECT CLASS MODULE FLOAT STRING REGEXP ARRAY HASH STRUCT BIGNUM FILE DATA MATCH COMPLEX
+                RATIONAL SYMBOL IMEMO NODE ICLASS ZOMBIE MOVED FREE ROOT].to_set.freeze
+  IMEMO_TYPES = %w[env cref svar throw_data ifunc memo ment iseq tmpbuf ast parser_strterm callinfo
+                   callcache constcache fields cvar_entry].to_set.freeze
+  CLASS_TYPES = %w[CLASS ICLASS MODULE].freeze
+  CONTAINER_TYPES = %w[STRING ARRAY HASH].freeze
+  CUTS = {
+    "record instances" => ["record instances"],
+    "templates and unbound templates" => ["templates", "other template representations", "unbound templates"],
+    "lookup contexts" => ["lookup contexts"],
+    "safe strings" => ["safe strings"],
+    "output and streaming buffers" => ["output buffers", "streaming buffers", "raw buffer wrappers"]
+  }.freeze
 
-TARGETS = {
-    "ActiveRecord::Base": "record instances",
-    "ActiveRecord::Relation": "relations",
-    "ActiveModel::AttributeSet": "attribute sets",
-    "ActionView::Template": "templates",
-    "ActionView::Template::RawFile": "other template representations",
-    "ActionView::Template::Renderable": "other template representations",
-    "ActionView::Template::HTML": "other template representations",
-    "ActionView::Template::Text": "other template representations",
-    "ActionView::UnboundTemplate": "unbound templates",
-    "ActionView::OutputBuffer": "output buffers",
-    "ActionView::StreamingBuffer": "streaming buffers",
-    "ActionView::RawOutputBuffer": "raw buffer wrappers",
-    "ActionView::RawStreamingBuffer": "raw buffer wrappers",
-    "ActiveSupport::SafeBuffer": "safe strings",
-    "ActionView::LookupContext": "lookup contexts",
-    "ActionView::Resolver": "template resolvers",
-    "ActionView::PathSet": "view path sets",
-    "ActionView::Base": "view instances",
-}
-RAILS_GEMS = {
-    "activerecord", "activemodel", "activesupport", "actionpack", "actionview",
-    "activestorage", "actionmailer", "actionmailbox", "actiontext", "railties",
-    "activejob", "actioncable",
-}
-KNOWN_STRUCTS = {
-    "VM/concurrent_set", "VM/thread", "VM/cc_table", "ractor", "fiber",
-    "ObjectTracing/allocation_info_tracer",
-}
-# Root, type and subtype labels also enter the public report. Collapse unfamiliar
-# labels rather than reproducing unchecked text from a private dump.
-ROOT_NAMES = {"vm", "global_tbl", "global_list", "global_symbols", "end_proc", "finalizers", "machine_context"}
-VM_TYPES = {
-    "OBJECT", "CLASS", "MODULE", "FLOAT", "STRING", "REGEXP", "ARRAY", "HASH",
-    "STRUCT", "BIGNUM", "FILE", "DATA", "MATCH", "COMPLEX", "RATIONAL", "SYMBOL",
-    "IMEMO", "NODE", "ICLASS", "ZOMBIE", "MOVED", "FREE", "ROOT",
-}
-IMEMO_TYPES = {
-    "env", "cref", "svar", "throw_data", "ifunc", "memo", "ment", "iseq", "tmpbuf",
-    "ast", "parser_strterm", "callinfo", "callcache", "constcache", "fields", "cvar_entry",
-}
-CONTAINERS = {"CLASS", "ICLASS", "MODULE"}
-PAYLOADS = {"STRING", "ARRAY", "HASH"}
+  Node = Data.define(:kind, :bytes, :refs, :container)
+  EMPTY = [].freeze
 
+  def initialize(path)
+    @path = path
+    @nodes = {}
+    @roots = Hash.new { |hash, root| hash[root] = [] }
+    @groups = TARGETS.values.uniq.to_h { |group| [group, []] }
+    @sources = {}
+    @heap_counts = Hash.new(0)
+    @heap_bytes = Hash.new(0)
+    @traced_bytes = Hash.new(0)
+    @largest = {}
+    load_graph
+  end
 
-def source_group(path):
-    if not path:
-        return "unattributed"
-    gem = re.search(r"/gems/([^/]+)-\d[^/]*/", path)
-    if gem:
-        return gem[1] if gem[1] in RAILS_GEMS else "other gems"
-    if path.startswith("/tmp/app/"):
-        return "application"
-    return "Ruby or other"
+  def report
+    @parents = reachable_parents
+    ranked = HeapDump.ranked_counts(@traced_bytes).first(10)
+    followed = @groups.values.flatten.to_set
+    ranked.each { |key, _bytes| followed.add(@largest.fetch(key)) }
+    @referrers = direct_referrers(followed)
+    heap_by_kind = HeapDump.ranked_counts(@heap_bytes).to_h do |kind, bytes|
+      [kind, { objects: @heap_counts[kind], shallow_bytes: bytes }]
+    end
 
-
-def objects(path):
-    with path.open() as stream:
-        for line in stream:
-            yield json.loads(line)
-
-
-def classify_classes(path):
-    parents, classes = {}, {}
-    for row in objects(path):
-        if row["type"] not in CONTAINERS:
-            continue
-        address = row["address"]
-        parents[address] = row.get("superclass")
-        name = row.get("name")
-        if name in TARGETS and not row.get("singleton"):
-            classes[address] = TARGETS[name]
-    for address in parents:
-        parent = address
-        chain = []
-        while parent in parents and parent not in classes:
-            chain.append(parent)
-            classes[parent] = None
-            parent = parents[parent]
-        group = classes.get(parent)
-        for ancestor in chain:
-            classes[ancestor] = group
-    return classes
-
-
-def node_kind(row, group):
-    if group:
-        return group
-    if row.get("struct") in KNOWN_STRUCTS:
-        return row["struct"]
-    if row["type"] == "IMEMO":
-        subtype = row.get("imemo_type")
-        return "IMEMO/" + (subtype if subtype in IMEMO_TYPES else "other")
-    return row["type"] if row["type"] in VM_TYPES else "other VM type"
-
-
-def public_root(root):
-    return root if root.removeprefix("ROOT/") in ROOT_NAMES else "ROOT/other"
-
-
-def summarize(path):
-    classes = classify_classes(path)
-    edges, kinds, sizes, sources = {}, {}, {}, {}
-    phase_objects = set()
-    roots = defaultdict(list)
-    containers = set()
-    groups = defaultdict(list)
-    totals = Counter()
-    heap_bytes = Counter()
-    heap_counts = Counter()
-    for row in objects(path):
-        refs = row.get("references", ())
-        if row["type"] == "ROOT":
-            roots["ROOT/" + row["root"]].extend(refs)
-            continue
-        address = row["address"]
-        group = classes.get(row.get("class")) if row["type"] not in CONTAINERS else None
-        kind = node_kind(row, group)
-        kinds[address] = kind
-        sizes[address] = row.get("memsize", 0)
-        # CRuby emits the class pointer in its own field and omits it from references.
-        klass = row.get("class")
-        edges[address] = [*refs, klass] if klass else refs
-        heap_bytes[kind] += sizes[address]
-        heap_counts[kind] += 1
-        origin = source_group(row.get("file"))
-        sources[address] = origin
-        if row["type"] in PAYLOADS:
-            containers.add(address)
-        if group:
-            groups[group].append(address)
-        if "generation" in row:
-            phase_objects.add(address)
-            totals[(origin, kind)] += sizes[address]
-
-    # One shortest observed root path per node. The representative path is not a dominator.
-    parents = {}
-    queue = deque()
-    for root, refs in roots.items():
-        for address in refs:
-            if address in kinds and address not in parents:
-                parents[address] = root
-                queue.append(address)
-    while queue:
-        address = queue.popleft()
-        for ref in edges[address]:
-            if ref in kinds and ref not in parents:
-                parents[ref] = address
-                queue.append(ref)
-
-    def root_path(address):
-        chain = []
-        while address in parents:
-            chain.append(kinds[address])
-            address = parents[address]
-        if address not in roots:
-            return []
-        return [public_root(address), *reversed(chain)]
-
-    referrers = defaultdict(Counter)
-    largest_by_source = {}
-    for address in kinds:
-        if address not in phase_objects:
-            continue
-        key = (sources[address], kinds[address])
-        if key not in largest_by_source or sizes[address] > sizes[largest_by_source[key]]:
-            largest_by_source[key] = address
-    ranked = totals.most_common(10)
-    followed = {addr for addresses in groups.values() for addr in addresses}
-    followed.update(largest_by_source[key] for key, _ in ranked)
-    for address, refs in edges.items():
-        # Duplicate references on a single object count as one direct referrer.
-        for ref in followed.intersection(refs):
-            referrers[ref][kinds[address]] += 1
-    for root, refs in roots.items():
-        for ref in followed.intersection(refs):
-            referrers[ref][public_root(root)] += 1
-
-    # Remove a class group from the observed graph and re-mark from all dumped
-    # roots. This includes shared descendants only if every observed path to
-    # that descendant runs through an instance in the cut.
-    def cut_size(labels):
-        blocked = {a for label in labels for a in groups[label]}
-        if not blocked:
-            return {"objects": 0, "shallow_bytes": 0}
-        seen = blocked.copy()
-        visit = deque()
-        for refs in roots.values():
-            for child in refs:
-                if child in kinds and child not in seen:
-                    seen.add(child)
-                    visit.append(child)
-        while visit:
-            for child in edges[visit.popleft()]:
-                if child in kinds and child not in seen:
-                    seen.add(child)
-                    visit.append(child)
-        lost = (parents.keys() - seen) | (blocked & parents.keys())
-        return {"objects": len(lost), "shallow_bytes": sum(sizes[a] for a in lost)}
-
-    results = {}
-    for group in dict.fromkeys(TARGETS.values()):
-        addresses = groups[group]
-        recent = [address for address in addresses if address in phase_objects]
-        immediate = Counter()
-        for address in addresses:
-            immediate.update(referrers[address])
-        fields = {ref for address in addresses for ref in edges[address] if kinds.get(ref) == "IMEMO/fields"}
-        payloads = {ref for address in [*addresses, *fields] for ref in edges[address] if ref in containers}
-        results[group] = {
-            "instances": len(addresses),
-            "shallow_bytes": sum(sizes[a] for a in addresses),
-            "traced_instances": len(recent),
-            "traced_shallow_bytes": sum(sizes[a] for a in recent),
-            "allocation_sources_when_traced": dict(Counter(sources[a] for a in recent).most_common()),
-            "immediate_container_bytes_including_shared": sum(sizes[a] for a in payloads),
-            "direct_referrers": dict(immediate.most_common()),
-            "representative_root_path": root_path(max(addresses, key=sizes.get)) if addresses else [],
-        }
-    return {
-        "heap_objects": len(kinds),
-        "heap_shallow_bytes": sum(heap_bytes.values()),
-        "heap_by_kind": {
-            kind: {"objects": heap_counts[kind], "shallow_bytes": size}
-            for kind, size in heap_bytes.most_common()
-        },
-        "traced_objects": len(phase_objects),
-        "traced_shallow_bytes": sum(totals.values()),
-        "class_groups": results,
-        "objects_reachable_from_dump_roots": len(parents),
-        "bytes_reachable_from_dump_roots": sum(sizes[a] for a in parents),
-        "visible_root_path_cuts": {
-            "record instances": cut_size(["record instances"]),
-            "templates and unbound templates": cut_size(["templates", "other template representations", "unbound templates"]),
-            "lookup contexts": cut_size(["lookup contexts"]),
-            "safe strings": cut_size(["safe strings"]),
-            "output and streaming buffers": cut_size(["output buffers", "streaming buffers", "raw buffer wrappers"]),
-        },
-        "largest_traced_groups": [
-            {
-                "allocation_source": key[0], "kind": key[1], "shallow_bytes": size,
-                "largest_object_bytes": sizes[largest_by_source[key]],
-                "largest_object_referrers": dict(referrers[largest_by_source[key]].most_common()),
-                "largest_object_root_path": root_path(largest_by_source[key]),
-            }
-            for key, size in ranked
-        ],
+    {
+      heap_objects: @nodes.size,
+      heap_shallow_bytes: @heap_bytes.values.sum,
+      heap_by_kind: heap_by_kind,
+      traced_objects: @sources.size,
+      traced_shallow_bytes: @traced_bytes.values.sum,
+      class_groups: @groups.transform_values { |addresses| group_summary(addresses) },
+      objects_reachable_from_dump_roots: @parents.size,
+      bytes_reachable_from_dump_roots: @parents.each_key.sum { |address| @nodes.fetch(address).bytes },
+      visible_root_path_cuts: CUTS.transform_values { |labels| cut_size(labels) },
+      largest_traced_groups: ranked.map { |key, bytes| traced_summary(key, bytes) }
     }
+  end
 
+  private
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("heaps", type=Path, nargs="+")
-    print(json.dumps([summarize(path) for path in parser.parse_args().heaps], indent=2))
+  def class_groups
+    parents = {}
+    classes = {}
+    HeapDump.each_object(@path) do |row|
+      next unless CLASS_TYPES.include?(row.fetch("type"))
+      address = row.fetch("address")
+      parents[address] = row["superclass"]
+      group = TARGETS[row["name"]]
+      classes[address] = group if group && !row["singleton"]
+    end
+    parents.each_key do |address|
+      chain = []
+      while parents.key?(address) && !classes.key?(address)
+        chain << address
+        classes[address] = nil
+        address = parents[address]
+      end
+      group = classes[address]
+      chain.each { |ancestor| classes[ancestor] = group }
+    end
+    classes
+  end
+
+  def node_kind(row)
+    struct = row["struct"]
+    return struct if KNOWN_STRUCTS.include?(struct)
+
+    type = row.fetch("type")
+    if type == "IMEMO"
+      subtype = row["imemo_type"]
+      return IMEMO_TYPES.include?(subtype) ? "IMEMO/#{subtype}" : "IMEMO/other"
+    end
+    VM_TYPES.include?(type) ? type : "other VM type"
+  end
+
+  def source_group(path)
+    return "unattributed" if path.nil? || path.empty?
+    gem = path[%r{/gems/([^/]+)-\d[^/]*/}, 1]
+    if gem
+      return RAILS_GEMS.include?(gem) ? gem : "other gems"
+    end
+    path.start_with?("/tmp/app/") ? "application" : "Ruby or other"
+  end
+
+  def load_graph
+    classes = class_groups
+    HeapDump.each_object(@path) do |row|
+      refs = row.fetch("references", EMPTY)
+      type = row.fetch("type")
+      if type == "ROOT"
+        @roots["ROOT/#{row.fetch("root")}"].concat(refs)
+        next
+      end
+      address = row.fetch("address")
+      klass = row["class"]
+      group = classes[klass] unless CLASS_TYPES.include?(type)
+      kind = group || node_kind(row)
+      bytes = row.fetch("memsize", 0)
+      # CRuby omits the class pointer from references and emits it separately.
+      refs = refs + [klass] if klass
+      @nodes[address] = Node.new(kind, bytes, refs, CONTAINER_TYPES.include?(type))
+      @heap_counts[kind] += 1
+      @heap_bytes[kind] += bytes
+      @groups.fetch(group) << address if group
+      next unless row.key?("generation")
+
+      origin = source_group(row["file"])
+      @sources[address] = origin
+      key = [origin, kind]
+      @traced_bytes[key] += bytes
+      previous = @largest[key]
+      @largest[key] = address if previous.nil? || bytes > @nodes.fetch(previous).bytes
+    end
+  end
+
+  def public_root(root)
+    ROOT_NAMES.include?(root.delete_prefix("ROOT/")) ? root : "ROOT/other"
+  end
+
+  # Preserve root, reference and discovery order for equally short paths.
+  # Array#each visits the child lists appended while marking this breadth-first queue.
+  def reachable_parents(blocked = Set.new)
+    parents = {}
+    queue = @roots.to_a
+    queue.each do |parent, refs|
+      refs.each do |ref|
+        next if parents.key?(ref) || blocked.include?(ref)
+        node = @nodes[ref]
+        next unless node
+        parents[ref] = parent
+        queue << [ref, node.refs] unless node.refs.empty?
+      end
+    end
+    parents
+  end
+
+  def root_path(address)
+    chain = []
+    while @parents.key?(address)
+      chain << @nodes.fetch(address).kind
+      address = @parents.fetch(address)
+    end
+    return [] unless @roots.key?(address)
+    [public_root(address), *chain.reverse]
+  end
+
+  def direct_referrers(followed)
+    counts = Hash.new { |hash, ref| hash[ref] = Hash.new(0) }
+    @nodes.each_value do |node|
+      node.refs.uniq.each { |ref| counts[ref][node.kind] += 1 if followed.include?(ref) }
+    end
+    @roots.each do |root, refs|
+      refs.uniq.each { |ref| counts[ref][public_root(root)] += 1 if followed.include?(ref) }
+    end
+    counts
+  end
+
+  # Objects lost when every instance of these classes is omitted from the mark.
+  # Shared descendants count only if every observed path runs through the cut.
+  def cut_size(labels)
+    blocked = labels.flat_map { |label| @groups.fetch(label) }.to_set
+    return { objects: 0, shallow_bytes: 0 } if blocked.empty?
+
+    remaining = reachable_parents(blocked)
+    lost = @parents.keys - remaining.keys
+    { objects: lost.size, shallow_bytes: lost.sum { |address| @nodes.fetch(address).bytes } }
+  end
+
+  def group_summary(addresses)
+    recent = addresses.select { |address| @sources.key?(address) }
+    immediate = Hash.new(0)
+    addresses.each do |address|
+      @referrers[address].each { |kind, count| immediate[kind] += count }
+    end
+    children = addresses.flat_map { |address| @nodes.fetch(address).refs }
+    fields = children.uniq.select { |ref| @nodes[ref]&.kind == "IMEMO/fields" }
+    children.concat(fields.flat_map { |ref| @nodes.fetch(ref).refs })
+    containers = children.uniq.select { |ref| @nodes[ref]&.container }
+    largest = addresses.max_by { |address| @nodes.fetch(address).bytes }
+
+    {
+      instances: addresses.size,
+      shallow_bytes: addresses.sum { |address| @nodes.fetch(address).bytes },
+      traced_instances: recent.size,
+      traced_shallow_bytes: recent.sum { |address| @nodes.fetch(address).bytes },
+      allocation_sources_when_traced: HeapDump.ranked_counts(recent.map { |address| @sources.fetch(address) }.tally),
+      immediate_container_bytes_including_shared: containers.sum { |ref| @nodes.fetch(ref).bytes },
+      direct_referrers: HeapDump.ranked_counts(immediate),
+      representative_root_path: largest ? root_path(largest) : []
+    }
+  end
+
+  def traced_summary(key, bytes)
+    address = @largest.fetch(key)
+    {
+      allocation_source: key.first,
+      kind: key.last,
+      shallow_bytes: bytes,
+      largest_object_bytes: @nodes.fetch(address).bytes,
+      largest_object_referrers: HeapDump.ranked_counts(@referrers[address]),
+      largest_object_root_path: root_path(address)
+    }
+  end
+end
+
+parser = HeapDump.parser("Summarize fresh post-GC CRuby dump_all JSONL heaps in argument order.")
+HeapDump.report(parser) { |path| WarmWorkerHeap.new(path).report }
