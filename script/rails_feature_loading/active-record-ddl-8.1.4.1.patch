@@ -1,0 +1,78 @@
+--- a/activerecord/lib/active_record/connection_adapters/abstract_adapter.rb
++++ b/activerecord/lib/active_record/connection_adapters/abstract_adapter.rb
+@@ -1,8 +1,6 @@
+ # frozen_string_literal: true
+-
++
+ require "active_record/connection_adapters/sql_type_metadata"
+-require "active_record/connection_adapters/abstract/schema_dumper"
+-require "active_record/connection_adapters/abstract/schema_creation"
+ require "active_support/concurrency/null_lock"
+ require "active_support/concurrency/load_interlock_aware_monitor"
+ require "active_support/concurrency/thread_monitor"
+@@ -13,6 +11,9 @@
+-
++
+ module ActiveRecord
+   module ConnectionAdapters # :nodoc:
++    autoload :SchemaCreation, "active_record/connection_adapters/abstract/schema_creation"
++    autoload :SchemaDumper, "active_record/connection_adapters/abstract/schema_dumper"
++
+     # = Active Record Abstract Adapter
+     #
+     # Active Record supports multiple database systems. AbstractAdapter and
+--- a/activerecord/lib/active_record/connection_adapters/sqlite3_adapter.rb
++++ b/activerecord/lib/active_record/connection_adapters/sqlite3_adapter.rb
+@@ -3,12 +3,8 @@
+ require "active_record/connection_adapters/abstract_adapter"
+ require "active_record/connection_adapters/statement_pool"
+ require "active_record/connection_adapters/sqlite3/column"
+-require "active_record/connection_adapters/sqlite3/explain_pretty_printer"
+ require "active_record/connection_adapters/sqlite3/quoting"
+ require "active_record/connection_adapters/sqlite3/database_statements"
+-require "active_record/connection_adapters/sqlite3/schema_creation"
+-require "active_record/connection_adapters/sqlite3/schema_definitions"
+-require "active_record/connection_adapters/sqlite3/schema_dumper"
+ require "active_record/connection_adapters/sqlite3/schema_statements"
+-
++
+ gem "sqlite3", ">= 2.1"
+@@ -19,6 +15,13 @@
+-
++
+ module ActiveRecord
+   module ConnectionAdapters # :nodoc:
++    module SQLite3
++      autoload :ExplainPrettyPrinter, "active_record/connection_adapters/sqlite3/explain_pretty_printer"
++      autoload :SchemaCreation, "active_record/connection_adapters/sqlite3/schema_creation"
++      autoload :TableDefinition, "active_record/connection_adapters/sqlite3/schema_definitions"
++      autoload :SchemaDumper, "active_record/connection_adapters/sqlite3/schema_dumper"
++    end
++
+     # = Active Record \SQLite3 Adapter
+     #
+     # The \SQLite3 adapter works with the sqlite3[https://sparklemotion.github.io/sqlite3-ruby/]
+--- a/activerecord/lib/active_record/connection_adapters/sqlite3/schema_creation.rb
++++ b/activerecord/lib/active_record/connection_adapters/sqlite3/schema_creation.rb
+@@ -3,7 +3,7 @@
+ module ActiveRecord
+   module ConnectionAdapters
+     module SQLite3
+-      class SchemaCreation < SchemaCreation # :nodoc:
++      class SchemaCreation < ConnectionAdapters::SchemaCreation # :nodoc:
+         private
+           def visit_ForeignKeyDefinition(o)
+             super.dup.tap do |sql|
+--- a/activerecord/lib/active_record/connection_adapters/abstract/schema_dumper.rb
++++ b/activerecord/lib/active_record/connection_adapters/abstract/schema_dumper.rb
+@@ -2,7 +2,7 @@
+-
++
+ module ActiveRecord
+   module ConnectionAdapters # :nodoc:
+-    class SchemaDumper < SchemaDumper # :nodoc:
++    class SchemaDumper < ActiveRecord::SchemaDumper # :nodoc:
+       DEFAULT_DATETIME_PRECISION = 6 # :nodoc:
+-
++
+       def self.create(connection, options)
