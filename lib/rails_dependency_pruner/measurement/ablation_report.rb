@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "report"
+
 module RailsDependencyPruner
   module Measurement
     class AblationReport
@@ -27,6 +29,7 @@ module RailsDependencyPruner
 
         append_context(lines)
         append_summary(lines)
+        lines.concat(Report.savings_tables(payload))
         append_process_memory(lines)
         append_gc_stats(lines)
         append_rails_memory_buckets(lines)

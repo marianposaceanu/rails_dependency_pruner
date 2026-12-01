@@ -20,6 +20,33 @@ module RailsDependencyPruner
         @payload = payload
       end
 
+      def self.savings_tables(payload)
+        savings = payload.fetch("savings", {})
+        return [] if savings.empty?
+
+        lines = [
+          "## Measured savings versus baseline",
+          "",
+          "| Variant | RSS saved (MiB) | Retained objects saved | Allocations avoided | Collections avoided | GC time saved (ms) |",
+          "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        savings.each do |variant, saved|
+          rss_mib = saved.fetch("rss_kb").fdiv(1024).round(2)
+          cells = [variant, rss_mib, saved["live_objects"], saved["allocated_objects"], saved["collections"], saved["gc_time_ms"]]
+          lines << "| #{cells.join(" | ")} |"
+        end
+        lines << ""
+        savings.each do |variant, saved|
+          projected = saved["projected_per_1000_warm_requests"]
+          next unless projected
+
+          lines << format("For 1,000 similar warmed requests, `%s` projects %g fewer allocations, %g fewer collections and %.3f ms of GC time saved.",
+            variant, projected.fetch("allocated_objects"), projected.fetch("collections"), projected.fetch("gc_time_ms"))
+          lines << ""
+        end
+        lines
+      end
+
       def to_markdown
         lines = [
           "# Rails Dependency Pruner Measurement",
@@ -30,6 +57,7 @@ module RailsDependencyPruner
         append_coverage(lines)
         append_profile(lines)
         append_variants(lines)
+        lines.concat(self.class.savings_tables(payload))
         append_process_memory(lines)
         append_gc_stats(lines)
         append_request_status_matrix(lines)
