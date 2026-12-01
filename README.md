@@ -4,9 +4,11 @@ Find out how much memory your Rails app can save by loading less code at boot, a
 
 **Requires Ruby 4.x and Rails 8.x.** CI covers Rails 8.0 and 8.1. [Version support](docs/rails-version-support.md)
 
+[How each optimization works](#how-each-optimization-works) · [Try it on your app](#try-it-on-your-app)
+
 ## What did it save on a real app?
 
-In the v0.5.0 rehearsal, an isolated production Rails app used **14.24 MiB less memory per process after GC** and allocated **532,324 fewer objects**. It kept every Rails framework. The savings came from how it loaded code and handled requests.
+In the v0.5.0 rehearsal, an isolated production Rails app used **14.24 MiB less resident memory (RSS) per process** after a full garbage collection (GC) and allocated **532,324 fewer objects**. It kept every Rails framework. The savings came from how it loaded code and handled requests.
 
 | Median per process | Ordinary Rails | Approved profile |
 | --- | ---: | ---: |
@@ -20,10 +22,6 @@ Five fresh processes per side used Ruby 4.0.10, Rails 8.1.4.1 and the same GC se
 
 ## How it works
 
-<!-- Original ASCII diagrams using the directed-flow examples at https://asciidiagrams.github.io/ as a visual reference. -->
-
-The planner combines three inputs. For example, a model that calls `has_one_attached` gives it a reason to keep Active Storage even if your test request never uploads a file.
-
 ```text
 App source and configuration ----+
                                  |
@@ -32,7 +30,63 @@ Observed requests, jobs, tasks --+--> plan --> candidate profile
 Reviewed coverage manifest ------+
 ```
 
+The planner combines these three inputs. For example, a model that calls `has_one_attached` gives it a reason to keep Active Storage even if your test request never uploads a file.
+
 The coverage manifest describes the behavior you expect to preserve. Runtime evidence records what actually ran. Include the paths where work might move after boot, such as the first authenticated request, an upload or a background job. A workload can only reveal dependencies it exercises.
+
+## How each optimization works
+
+The v0.5.0 profile enabled the five options below together. Add the switches you want to measure to `rails-dependency-pruner plan`. Router warmup and filename reuse both require a plan that retains Action Pack. [Full release comparison](docs/research/release-0.5.0.md) · [ASCII diagram reference](https://asciidiagrams.github.io/)
+
+### Load application classes on first use
+
+```text
+                  Boot                           First job that uses Report
+Eager loading     load Report and other classes -> use Report
+Deferred loading  load classes needed at boot ---> load Report, then use it
+```
+
+`--disable-eager-load` turns off Rails' eager-loading pass. A class that no request or job uses can stay unloaded for the life of the process. A class first used after boot adds its loading time to that request or job. [First-use measurements](docs/real-app-benchmark.md#linux-arm64)
+
+### Warm Active Record before serving traffic
+
+```text
+Boot with eager loading off --> resolve ActiveRecord::Base --> ready
+First use of Report         --> load Report using the prepared base class
+```
+
+`--warm-active-record` works with `--disable-eager-load` when the plan retains Active Record. It pays the cost of loading the shared base class during initialization. Individual models can still load on demand. [How to compare warmup on and off](docs/measurement.md)
+
+### Build the route matcher before the first request
+
+```text
+Default       draw routes --> ready --> first GET builds and uses matcher
+Warm router   draw routes --> build matcher --> ready --> first GET uses it
+```
+
+`--warm-router` runs after Rails draws the final routes. In a preloaded Puma cluster, workers can inherit the matcher from the master. In a two-worker experiment, the first HTTP request fell from **12.41 to 3.48 ms** and worker readiness took **15 ms longer**. [Paired cluster measurements](docs/research/ruby-performance.md#what-changes-in-a-real-puma-cluster)
+
+### Reuse filenames when Rails checks for public files
+
+```text
+Boot     reviewed GET /items --> save full names of missing candidates
+Request  reuse a filename --> does the file exist now?
+                              +-- yes --> Rails checks whether to serve it
+                              +-- no  --> try next (all miss --> route to app)
+```
+
+`--cache-static-paths` works with Rails' static file server on Rails 8.0 and 8.1. It builds a fixed lookup for up to 128 reviewed GET or HEAD paths. Checking the disk on each request lets a newly published file take effect immediately. With filename reuse and router warmup together, the app allocated about **20 fewer objects per warmed request** than its previous profile. [Allocation trace and paired results](docs/research/reviewed-request-paths.md)
+
+### Compile Ruby files when building the release image
+
+```text
+Image build   Ruby source --> Bootsnap precompile --> bytecode in the image
+At runtime    require a file --> check its read-only cache entry
+                                 +-- valid ----------> load bytecode
+                                 +-- missing or stale -> compile source
+```
+
+`--precompiled-iseq` uses the deployment bundle's Bootsnap cache on CRuby. At the app's final path, precompile its code and locked gems into `vendor/pruner-cache`. In a matched cache-on/off test, median Rails initialization fell from **826 to 657 ms** and RSS after traffic rose by **2.64 MiB**. [Build command, prerequisites and measurements](docs/research/precompiled-rails-boot.md)
 
 ## Try it on your app
 
@@ -73,13 +127,6 @@ bundle exec rails-dependency-pruner plan --app . \
 ```
 
 The plan is written to `config/rails_dependency_pruner_profile.json`. To inspect a decision, run `bundle exec rails-dependency-pruner explain ActiveStorage --profile config/rails_dependency_pruner_profile.json`.
-
-For an app that retains Action Pack, two optional `plan` flags address different costs.
-
-- `--warm-router` builds the Rails route matcher when routes have been drawn. This moves work ahead of the first production request.
-- `--cache-static-paths` reuses filenames for reviewed GET and HEAD paths when Rails serves public files. It checks each path on disk every time. On one app the option saved about 20 allocations per warmed request. [Paired measurement and tradeoffs](docs/research/reviewed-request-paths.md)
-
-For faster CRuby startup, `--precompiled-iseq` reads bytecode prebuilt by Bootsnap in the release image. On this app it saved 170 ms of Rails initialization and added 2.64 MiB of RSS after traffic. [Build command and paired results](docs/research/precompiled-rails-boot.md)
 
 If you are reviewing optional Rails engines, `--noop-railties` can register empty Railties for Action Cable, Action Mailbox or Action Text when your manifest and the boot plan agree. Run the normal unpruned workload first. A healthy endpoint alone can miss disappearing routes. [Reviewed manifest example and six public Rails apps](docs/research/optional-railties.md)
 
