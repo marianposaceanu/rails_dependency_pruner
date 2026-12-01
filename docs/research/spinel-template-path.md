@@ -36,6 +36,8 @@ In a separate instrumented process, CRuby reported **1,560 bytes** for this meth
 
 Three potential shared data structures were also small in this app. The route matcher's transition-table collections occupied **33,520 bytes**, Journey's URI escape table **43,320 bytes**, and the inspected inflection rule collections **44,407 bytes**. Counting distinct arrays, hashes, strings and regexps in each structure gives little reason to move these tables across a native boundary to close an 18 MB gap. [Whole-process RSS results](100mb-rss.md)
 
+The next trace found a 4 MiB table directly retained by CRuby and 30,050 interned strings attributed to Rouge at boot. Loading fewer lexer definitions saved 15.01 MiB after the reviewed workload. This provided a way to reduce resident memory using the existing Ruby implementations. [Worker ownership trace](worker-memory-ownership.md) · [On-demand lexer measurements](on-demand-lexers-and-parsers.md)
+
 ## Reproduce the experiment
 
 Use the repository checkout and a Linux CRuby 4.x builder with the deployment's Ruby headers, architecture, libc, a C compiler and Make. Unpack the `spinel-2026.11.29.tar.xz` release asset into `SPINEL_TREE`. Its SHA-256 was `f596b6ffeac0dc0bca79830288774e0faa8102af7b8bb9723055ecb3c0647f8f`. With the target Rails bundle available, build and run the oracle in the builder. [Spinel release assets](https://github.com/matz/spinel/releases/tag/2026.11.29) · [Source digest and extraction](../../script/spinel_template_path/source.rb)

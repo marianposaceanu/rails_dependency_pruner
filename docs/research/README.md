@@ -5,8 +5,9 @@ Each experiment names its control, Ruby and Rails versions, workload and sample 
 | Question | Where to start |
 | --- | --- |
 | Is v0.5.0 ready for a production canary? | [Peak server memory, latency and outstanding live checks](production-puma-0.5.0.md) |
-| Can this Rails process fit in 100 MB? | [Five server configurations, the RSS gap and the throughput cost](100mb-rss.md) |
-| Which part of the workload should we investigate next? | [Worker RSS before HTTP traffic, after 129 requests and after 10,305](100mb-rss.md#when-do-workers-cross-100-mb) |
+| Can this Rails process fit in 100 MB? | [The 98.72 MB custom image, busy workers and cold-feature costs](on-demand-lexers-and-parsers.md) · [Five configurations using stock dependencies](100mb-rss.md) |
+| What stays in memory during the first HTTP requests? | [Six worker traces, the VM table and Rouge's interned strings](worker-memory-ownership.md) · [Worker growth after 129 and 10,305 requests](100mb-rss.md#when-do-workers-cross-100-mb) |
+| How much throughput does YJIT buy with the allocator and GC fixed? | [Four paired Puma comparisons and the cost per process](worker-memory-ownership.md#how-much-speed-does-yjit-buy-on-the-same-small-heap) |
 | Does compiling an isolated Rails method with Spinel save memory? | [Rails behavior checks, native calls and 12 paired RSS measurements](spinel-template-path.md) |
 | Can preparing the Ruby heap before Puma forks save more memory? | [Pre-fork warmup, private dirty pages and p99](production-puma-0.5.0.md#preparing-the-master-before-fork) |
 | Did Ruby apply the requested GC settings? | [Validated ratio bounds and how to see startup diagnostics](ruby-heap-settings.md) |

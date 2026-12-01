@@ -1,6 +1,6 @@
 # How close did Rails get to 100 MB RSS?
 
-**112.96 MiB (118.44 MB) was the lowest verified median after requests, jobs, tasks and a full GC.** We treated 100 MB as 100,000,000 bytes, or 95.37 MiB per process. The gap was **18.44 MB**. Compared with the repeat of the released configuration, the lower-memory profile saved 34.05 MiB against the approved profile and 48.08 MiB against ordinary Rails. All twelve Rails components stayed available. [Original v0.5.0 rehearsal](release-0.5.0.md)
+**With stock dependencies, 112.96 MiB (118.44 MB) was the lowest verified median after requests, jobs, tasks and a full GC.** We treated 100 MB as 100,000,000 bytes, or 95.37 MiB per process. The gap was **18.44 MB**. Compared with the repeat of the released configuration, the lower-memory profile saved 34.05 MiB against the approved profile and 48.08 MiB against ordinary Rails. All twelve Rails components stayed available. A follow-up using a custom dependency image reached **98.72 MB** in the same workload. [Original v0.5.0 rehearsal](release-0.5.0.md) · [On-demand lexers, Rails parsers and the running-worker limit](on-demand-lexers-and-parsers.md)
 
 ## What saved memory?
 
@@ -33,7 +33,7 @@ Throughput fell **10.9%** and warm p99 rose **1.53 ms** on this host. The server
 
 ## When do workers cross 100 MB?
 
-**Start the next investigation at the first HTTP requests in a fresh Puma worker.** All eight workers in the short test started below the 95.37 MiB budget with the approved lower-memory profile. All eight were above budget after the cluster had served 129 requests. Each worker gained 18.28–20.18 MiB of RSS. The same image with ordinary Rails also grew during this window, starting from a higher baseline.
+All eight workers in the short test started below the 95.37 MiB budget with the approved lower-memory profile. All eight were above budget after the cluster had served 129 requests. Each worker gained 18.28–20.18 MiB of RSS. The same image with ordinary Rails also grew during this window, starting from a higher baseline.
 
 | Server and requests per cluster | Worker RSS at readiness | Worker RSS after traffic | Paired RSS growth | Paired private dirty growth |
 | --- | ---: | ---: | ---: | ---: |
@@ -43,11 +43,9 @@ Throughput fell **10.9%** and warm p99 rose **1.53 ms** on this host. The server
 
 Each row covers four fresh two-worker boots and reports medians across the eight workers. Growth pairs the same worker's PID at readiness and after traffic within each boot. The two request counts used separate boots with the same lower-memory server image, eight reviewed request types, eight clients and observer image. The response checks matched across both lengths, and all profiled processes reported the expected pin with zero unexpected events. The short run reproduced about two thirds of the longer run's median RSS growth. A shared page becoming private can raise private dirty memory without adding a resident page to that worker. [Process memory sampling](../../script/puma_workload.rb) · [Linux page accounting](https://docs.kernel.org/filesystems/proc.html)
 
-**Next experiment.** Take snapshots at readiness, after each worker's first response, after one rotation through the reviewed requests, and after repeated traffic. Group newly loaded files by gem. Alongside RSS and private dirty pages, record Ruby heap occupancy per size pool and jemalloc's allocated, active and resident bytes. In a separate diagnostic replay, trace allocations across the interval and follow objects that survive a full GC back to their owner. The combined evidence can distinguish a dependency or cache that stays resident from temporary request work or pages that workers stop sharing. [Ruby heap counters](https://docs.ruby-lang.org/en/4.0/GC.html#method-c-stat_heap) · [jemalloc statistics](https://jemalloc.net/jemalloc.3.html#stats.allocated)
+The follow-up traced each worker through its first response, coverage of all eight request types and response 32. A 4 MiB table was directly retained by CRuby, while the Rouge catalogue accounted for 30,050 interned strings at boot. Loading fewer lexer definitions and deferring three Rails parsers moved the single-process rehearsal below 100 MB. [Worker ownership trace](worker-memory-ownership.md) · [Custom image, cold fallbacks and Puma](on-demand-lexers-and-parsers.md)
 
-Test one change against the largest persistent owner, such as deferring a whole dependency to the workload that uses it or bounding a cache. Repeat the uninstrumented full workload and compare per-process RSS, cluster peak, throughput and warm p99. A Spinel follow-up makes sense if the native representation can displace a measured Ruby structure large enough to matter. [Previous native candidate](spinel-template-path.md#which-code-is-large-enough-to-matter)
-
-For throughput, the next comparison is YJIT off versus on with the same jemalloc and GC settings. The previous 10.9% difference covered changes to all three. Holding two fixed will show how many requests per second YJIT recovers and what they cost in MiB. [YJIT memory experiments](ruby-performance.md#5-account-for-jit-memory-on-sustained-traffic)
+In a separate four-pair comparison, with the same jemalloc and GC settings on both sides, turning on YJIT bought 21.2% more throughput and cost 32.54 MiB in the largest process after traffic. [Fixed-allocator YJIT measurements](worker-memory-ownership.md#how-much-speed-does-yjit-buy-on-the-same-small-heap)
 
 To reproduce the short comparison, use the lower-memory rehearsal built below. The longer comparison uses `--rounds 160`.
 
