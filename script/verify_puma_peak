@@ -67,8 +67,10 @@ def trial(release, image, arm, rounds, folder, observer_image=None):
 
 def verify_summaries(folder, row, profile_id):
     summaries = []
-    for process in row["final_memory"]:
-        pid = process["pid"]
+    pids = [process["pid"] for process in row["final_memory"]]
+    if "replacement" in row:
+        pids.append(row["replacement"]["retired_pid"])
+    for pid in pids:
         summary = json.loads((folder / f"events-{pid}.json").read_text())
         if summary["profile_id"] != profile_id or summary["pid"] != pid or summary["mode"] != "production":
             raise ValueError(f"{folder.name}: wrong process, mode or profile")
@@ -95,6 +97,8 @@ def main():
     parser.add_argument("--runs", type=positive, default=3, help="fresh boots per configuration (default 3)")
     parser.add_argument("--rounds", type=positive, default=12, help="timed rotations per client (default 12)")
     parser.add_argument("--observer-image", help="local Ruby 4 image for the HTTP clients when comparing server images")
+    parser.add_argument("--replace-worker", action="store_true",
+                        help="replace one warm worker during a second window of --rounds rotations per client")
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--prefork-warmup", action="store_true", help="also try Process.warmup before Puma forks")
     variants.add_argument("--compare-rehearsal", type=Path, help="compare two approved releases in alternating order")
@@ -102,15 +106,20 @@ def main():
                           help="diagnose one approved release with sequential HTTP rotations; retained also writes private heaps")
     args = parser.parse_args()
     release = args.rehearsal.resolve()
-    configurations = {"baseline": (release, "baseline"), "production": (release, "production")}
+    if args.replace_worker and (args.trace_workers or args.prefork_warmup):
+        parser.error("--replace-worker supports an approved rehearsal or a comparison of approved rehearsals")
+    approved_arm = "replace-worker" if args.replace_worker else "production"
+    configurations = {"production": (release, approved_arm)}
     if args.compare_rehearsal:
         candidate = args.compare_rehearsal.resolve()
-        configurations = {"reference": (release, "production"), "candidate": (candidate, "production")}
+        configurations = {"reference": (release, approved_arm), "candidate": (candidate, approved_arm)}
     elif args.trace_workers:
         arm = "trace-" + args.trace_workers
         configurations = {arm: (release, arm)}
-    elif args.prefork_warmup:
-        configurations["prefork"] = (release, "prefork")
+    elif not args.replace_worker:
+        configurations = {"baseline": (release, "baseline"), **configurations}
+        if args.prefork_warmup:
+            configurations["prefork"] = (release, "prefork")
     releases = {source for source, arm in configurations.values()}
     try:
         metadata = {source: rehearsal_metadata(source) for source in releases}
@@ -143,6 +152,8 @@ def main():
               "prefork_warmup": args.prefork_warmup, "runs": rows}
     if args.compare_rehearsal:
         report["comparison_profile_id"] = metadata[candidate]["profile_id"]
+    if args.replace_worker:
+        report["replace_worker"] = True
     if args.trace_workers:
         report["worker_trace"] = args.trace_workers
     (output / "cluster-report.json").write_text(json.dumps(report, indent=2) + "\n")

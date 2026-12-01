@@ -2,6 +2,7 @@
 
 require "fileutils"
 require_relative "puma_workload"
+require_relative "puma_replacement"
 
 include PumaWorkload
 
@@ -43,6 +44,28 @@ def serve(profile, arm)
         Process.warmup
         warn "Puma peak verifier ran Process.warmup in PID #{Process.pid}"
       end
+    PUMA
+  elsif arm == "replace-worker"
+    config = "tmp/replace-worker-puma.rb"
+    File.write("tmp/replace-worker.ru", <<~'RACK')
+      class WorkerIdentity
+        def initialize(app)
+          @app = app
+        end
+
+        def call(env)
+          status, headers, body = @app.call(env)
+          [status, headers.merge("x-pruner-study-pid" => Process.pid.to_s), body]
+        end
+      end
+
+      use WorkerIdentity
+      run Rack::Builder.parse_file(File.expand_path("config.ru"))
+    RACK
+    File.write(config, <<~'PUMA')
+      original = File.expand_path("config/puma.rb")
+      instance_eval(File.read(original), original)
+      rackup File.expand_path("tmp/replace-worker.ru")
     PUMA
   elsif arm.start_with?("trace-")
     config = "tmp/worker-memory-puma.rb"
@@ -133,6 +156,14 @@ def observe(profile, arm, rounds)
     end
   end
   raise "Server processes changed during the workload" if cgroup_pids(CGROUP) != server_pids
+  if arm == "replace-worker"
+    replacement = PumaReplacement::Trial.new(workers, vm_settings, token)
+    turnover = replacement.run(entries, rounds)
+    raise "Response changed after worker replacement" if turnover.delete(:routes) != traffic.fetch(:routes)
+    traffic[:total_requests] += turnover.fetch(:requests)
+    workers = turnover.delete(:workers)
+    traffic[:replacement] = turnover
+  end
   final_memory = process_memory(1, workers, vm_settings)
   peak_bytes = Integer(File.read(File.join(CGROUP, "memory.peak")))
   events = File.readlines(File.join(CGROUP, "memory.events")).to_h do |line|
