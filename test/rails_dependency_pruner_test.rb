@@ -8375,21 +8375,26 @@ class RailsDependencyPrunerTest < Minitest::Test
         },
       ))
 
-      [[], ["-rmail"]].each do |preload|
+      %w[rails-first mail-first bootsnap-before bootsnap-after].each do |load_order|
         stdout, stderr, status = Open3.capture3(
           {
             "RAILS_DEPENDENCY_PRUNER_PROFILE" => profile_path,
             "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => output_path,
             "RAILS_DEPENDENCY_PRUNER_MODE" => "boot_prune",
+            "BOOTSNAP_CACHE_DIR" => File.join(dir, "cache"),
+            "PROBE_LOAD_ORDER" => load_order,
           },
           RUBY,
           "-I#{ROOT.join("lib")}",
-          *preload,
           "-e",
           <<~RUBY,
             require "json"
             gem "rails", ">= 8", "< 9"
+            order = ENV.fetch("PROBE_LOAD_ORDER")
+            require "mail" if order == "mail-first"
+            require "bootsnap/setup" if order == "bootsnap-before"
             require "rails_dependency_pruner/early_boot"
+            require "bootsnap/setup" if order == "bootsnap-after"
             require "action_mailbox"
 
             before = $LOADED_FEATURES.grep(/action_mailbox\\/mail_ext/)

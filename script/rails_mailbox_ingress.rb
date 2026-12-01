@@ -6,10 +6,12 @@ require "json"
 require "logger"
 require "tmpdir"
 
-mode, order = ARGV
-if ARGV.size != 2 || !%w[stock profile].include?(mode) || !%w[rails-first mail-first].include?(order)
-  abort "Usage: ruby -Ilib script/rails_mailbox_ingress.rb stock|profile rails-first|mail-first"
-end
+usage = "Usage: ruby -Ilib script/rails_mailbox_ingress.rb stock|profile rails-first|mail-first [bootsnap-before|bootsnap-after]"
+mode, order, bootsnap = ARGV
+abort usage if !(2..3).cover?(ARGV.size)
+abort usage unless %w[stock profile].include?(mode)
+abort usage unless %w[rails-first mail-first].include?(order)
+abort usage if bootsnap && !%w[bootsnap-before bootsnap-after].include?(bootsnap)
 abort "Use CRuby 4.x" if RUBY_ENGINE != "ruby" || !RUBY_VERSION.start_with?("4.")
 
 ENV.delete_if { |key, _| key.start_with?("RAILS_DEPENDENCY_PRUNER_") }
@@ -17,6 +19,8 @@ ENV["RAILS_ENV"] = "test"
 ENV["RAILS_INBOUND_EMAIL_PASSWORD"] = "fixture-secret"
 Dir.mktmpdir("rails-mailbox-") do |dir|
   ENV["DATABASE_URL"] = "sqlite3:#{dir}/test.sqlite3"
+  ENV["BOOTSNAP_CACHE_DIR"] = File.join(dir, "cache")
+  require "bootsnap/setup" if bootsnap == "bootsnap-before"
   require "mail" if order == "mail-first"
   if mode == "profile"
     profile = File.join(dir, "profile.json")
@@ -29,6 +33,7 @@ Dir.mktmpdir("rails-mailbox-") do |dir|
     ENV["RAILS_DEPENDENCY_PRUNER_MODE"] = "boot_prune"
     require "rails_dependency_pruner/early_boot"
   end
+  require "bootsnap/setup" if bootsnap == "bootsnap-after"
   require "action_mailbox"
   available = Object.const_defined?(:Mail)
   deferred = !$LOADED_FEATURES.any? { |path| path.end_with?("/action_mailbox/mail_ext.rb") }

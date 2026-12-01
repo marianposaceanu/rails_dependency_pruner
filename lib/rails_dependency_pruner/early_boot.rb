@@ -938,7 +938,8 @@ module RailsDependencyPruner
       return false unless loading.add?(normalized)
 
       begin
-        loaded = require normalized
+        # A require hook installed later can cache the initially deferred lookup.
+        loaded = rails_dependency_pruner_original_require(normalized)
         @loaded_lazy_require_paths << normalized
         if loaded
           record_event({
