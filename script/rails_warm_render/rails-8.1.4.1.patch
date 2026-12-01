@@ -1,0 +1,43 @@
+--- a/lib/action_view/template.rb
++++ b/lib/action_view/template.rb
+@@ -282,5 +282,16 @@
+           nil
+         else
+-          result = view._run(method_name, self, locals, OutputBuffer.new, add_to_stack: add_to_stack, has_strict_locals: strict_locals?, &block)
++          render_buffer = OutputBuffer.new
++          capacity = @render_buffer_capacity
++          if capacity && render_buffer.instance_of?(OutputBuffer)
++            raw = render_buffer.raw_buffer
++            if raw.instance_of?(String) && raw.empty? && !raw.frozen?
++              reserve_render_buffer(raw, capacity)
++            end
++          end
++          result = view._run(method_name, self, locals, render_buffer, add_to_stack: add_to_stack, has_strict_locals: strict_locals?, &block)
++          if result.equal?(render_buffer) && render_buffer.instance_of?(OutputBuffer) && !frozen?
++            remember_render_buffer_size(render_buffer.raw_buffer.bytesize)
++          end
+           result.is_a?(OutputBuffer) ? result.to_s : result
+         end
+@@ -587,4 +598,21 @@
+       end
+-
++
++      # Reserve capacity on the fresh raw string without changing its encoding or identity.
++      def reserve_render_buffer(raw, capacity)
++        raw.__send__(:initialize, capacity: capacity, encoding: raw.encoding)
++      end
++
++      def remember_render_buffer_size(bytes)
++        if bytes.between?(1_024, 16_384)
++          bucket = (bytes + 255) / 256
++          @render_buffer_capacity = if @previous_render_bucket == bucket
++            ((bytes + bytes / 8 + 255) / 256) * 256
++          end
++          @previous_render_bucket = bucket
++        elsif @previous_render_bucket
++          @render_buffer_capacity = @previous_render_bucket = nil
++        end
++      end
++
+       def instrument_render_template(&block)
+         ActiveSupport::Notifications.instrument("!render_template.action_view", instrument_payload, &block)
