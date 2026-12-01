@@ -1,379 +1,519 @@
-#!/usr/bin/env python3
-"""Exercise the installed gem against a disposable Rails application archive without network access."""
-import argparse
-import atexit
-import ctypes
-import datetime as dt
-import hashlib
-import json
-import os
-from pathlib import Path
-import shlex
-import shutil
-import statistics
-import subprocess
-import sys
-import tempfile
+#!/usr/bin/env ruby
+# frozen_string_literal: true
 
-SCRIPT = Path(__file__).resolve()
-REPO = SCRIPT.parents[1]
-PROFILE = "config/rails_dependency_pruner_profile.json"
-COVERAGE = "tmp/coverage.json"
-RUNTIME = "tmp/runtime.json"
-PREFIX = "RAILS_DEPENDENCY_PRUNER_"
+abort "Use Ruby 4.x" unless RUBY_VERSION.start_with?("4.")
 
+if ARGV.first == "--sandbox-ps"
+  ARGV.shift
+  rss_query = ARGV.length == 4 && ARGV.take(3) == %w[-o rss= -p]
+  exec("/bin/ps", *ARGV) unless rss_query
 
-def sandbox_ps(args):
-    # macOS disallows the setuid /bin/ps in a sandbox. PROC_PIDTASKINFO exposes
-    # the same resident byte count for a same-user process, without elevated privileges.
-    if args[:3] != ["-o", "rss=", "-p"] or len(args) != 4:
-        os.execv("/bin/ps", ["/bin/ps", *args])
-    buf = ctypes.create_string_buffer(96)
-    count = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo(int(args[3]), 4, 0, buf, len(buf))
-    if count < 16:
-        sys.exit("Unable to read resident memory")
-    print(int.from_bytes(buf[8:16], sys.byteorder) // 1024)
+  # macOS blocks setuid /bin/ps in a sandbox. PROC_PIDTASKINFO exposes the
+  # same resident byte count for a same-user process without elevated privileges.
+  require "fiddle"
+  libproc = Fiddle.dlopen("/usr/lib/libproc.dylib")
+  arguments = [Fiddle::TYPE_INT, Fiddle::TYPE_INT, Fiddle::TYPE_LONG_LONG, Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT]
+  pidinfo = Fiddle::Function.new(libproc["proc_pidinfo"], arguments, Fiddle::TYPE_INT)
+  buffer = "\0".b * 96
+  count = pidinfo.call(Integer(ARGV.last, 10), 4, 0, buffer, buffer.bytesize)
+  abort "Unable to read resident memory" if count < 16
+  puts buffer.unpack1("Q", offset: 8) / 1024
+  exit
+end
 
+require "digest"
+require "fileutils"
+require "json"
+require "open3"
+require "optparse"
+require "pathname"
+require "rbconfig"
+require "shellwords"
+require "tempfile"
+require "time"
+require "tmpdir"
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", type=Path, help="Local Rails Git checkout. Only committed HEAD is read.")
-    parser.add_argument("--workload-dir", type=Path, required=True,
-                        help="Directory containing the application's coverage.json and workload.rb")
-    parser.add_argument("--extra-requests", type=int, default=0,
-                        help="Requests the workload makes once after its repeated route list")
-    parser.add_argument("--bundle", default=shutil.which("bundle"), help="Bundler executable for the app's Ruby/gemset")
-    parser.add_argument("--gem-source", default=REPO, type=Path,
-                        help="Working gem directory or a previous run's rails_dependency_pruner snapshot")
-    parser.add_argument("--linux-image", help="Local Linux image with this application bundle installed")
-    parser.add_argument("--no-warm-active-record", dest="warm_active_record", action="store_false",
-                        help="Measure the same workload with only --disable-eager-load")
-    parser.add_argument("--noop-railties", action="store_true", help="Generate the reviewed optional railtie markers")
-    parser.add_argument("--precompiled-iseq", action="store_true", help="Precompile the locked Bootsnap ISeq cache for the profile")
-    parser.add_argument("--warm-router", action="store_true", help="Prepare the Rails route matcher before serving traffic")
-    parser.add_argument("--cache-static-paths", action="store_true", help="Reuse static filenames for reviewed paths")
-    parser.add_argument("--gc-growth-factor", type=float, help="RUBY_GC_HEAP_GROWTH_FACTOR for all variants")
-    parser.add_argument("--gc-free-slots-min-ratio", type=float,
-                        help="RUBY_GC_HEAP_FREE_SLOTS_MIN_RATIO for all variants")
-    parser.add_argument("--gc-free-slots-goal-ratio", type=float,
-                        help="RUBY_GC_HEAP_FREE_SLOTS_GOAL_RATIO for all variants")
-    parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--request-rounds", type=int, default=10)
-    parser.add_argument("--output", type=Path, help="New directory for the isolated application, logs, and reports")
-    args = parser.parse_args()
-    if args.extra_requests < 0:
-        parser.error("--extra-requests must be nonnegative")
-    if not all((args.workload_dir / name).is_file() for name in ("workload.rb", "coverage.json")):
-        parser.error("--workload-dir requires workload.rb and coverage.json")
-    if args.linux_image:
-        sandbox = []
-        if not shutil.which("docker"):
-            parser.error("--linux-image requires Docker")
-    elif sys.platform == "darwin" and shutil.which("sandbox-exec"):
-        sandbox = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]
-    elif sys.platform.startswith("linux") and shutil.which("unshare"):
-        sandbox = ["unshare", "--user", "--map-root-user", "--net"]
-    else:
-        parser.error("network isolation requires macOS sandbox-exec or Linux unshare")
-    if not args.linux_image and not args.bundle:
-        parser.error("pass --bundle for the app's local bundle")
-    if min(args.runs, args.request_rounds) < 1:
-        parser.error("runs and request rounds must be positive")
-    gc_env = {}
-    if args.gc_growth_factor is not None:
-        if not (1 < args.gc_growth_factor < float("inf")):
-            parser.error("--gc-growth-factor must be finite and greater than 1")
-        gc_env["RUBY_GC_HEAP_GROWTH_FACTOR"] = str(args.gc_growth_factor)
-    if args.gc_free_slots_min_ratio is not None:
-        if not (0 < args.gc_free_slots_min_ratio < 1):
-            parser.error("--gc-free-slots-min-ratio must be between 0 and 1")
-        gc_env["RUBY_GC_HEAP_FREE_SLOTS_MIN_RATIO"] = str(args.gc_free_slots_min_ratio)
-    if args.gc_free_slots_goal_ratio is not None:
-        if not (0 < args.gc_free_slots_goal_ratio < 1):
-            parser.error("--gc-free-slots-goal-ratio must be between 0 and 1")
-        gc_env["RUBY_GC_HEAP_FREE_SLOTS_GOAL_RATIO"] = str(args.gc_free_slots_goal_ratio)
-    if args.output:
-        root = args.output.resolve()
-        root.mkdir(parents=True, exist_ok=False)
-    else:
-        temp_parent = None
-        if args.linux_image:
-            temp_parent = REPO / "tmp"
-            temp_parent.mkdir(exist_ok=True)
-        root = Path(tempfile.mkdtemp(prefix="rails-pruner-", dir=temp_parent)).resolve()
-    print(f"Artifacts: {root}", flush=True)
-    app = root / "application"
-    app.mkdir()
-    revision = subprocess.check_output(["git", "-C", args.app, "rev-parse", "HEAD"], text=True).strip()
-    with tempfile.TemporaryFile() as archive:
-        subprocess.run(["git", "-C", args.app, "archive", revision], stdout=archive, check=True)
-        archive.seek(0)
-        subprocess.run(["tar", "-xf", "-", "-C", app], stdin=archive, check=True)
-    gem = root / "rails_dependency_pruner"
-    gem.mkdir()
-    for folder in ("lib", "config", "exe"):
-        shutil.copytree(args.gem_source / folder, gem / folder)
-    gemspec = gem / "rails_dependency_pruner.gemspec"
-    shutil.copyfile(args.gem_source / gemspec.name, gemspec)
-    source_digest = hashlib.sha256()
-    for path in sorted(gem.rglob("*")):
-        if path.is_file():
-            source_digest.update(str(path.relative_to(gem)).encode() + b"\0")
-            source_digest.update(hashlib.sha256(path.read_bytes()).digest())
-    bindir = root / "bin"
-    bindir.mkdir()
-    if sys.platform == "darwin" and not args.linux_image:
-        ps = bindir / "ps"
-        command = shlex.join([sys.executable, str(SCRIPT), "--sandbox-ps"])
-        ps.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
-        ps.chmod(0o755)
-    safe_env = {key: os.environ[key] for key in ("HOME", "TMPDIR", "GEM_HOME", "GEM_PATH", "LANG") if key in os.environ}
-    safe_env.update(PATH=f"{bindir}:{Path(args.bundle or 'bundle').absolute().parent}:{os.environ['PATH']}",
-                    RAILS_ENV="production", RACK_ENV="production", SECRET_KEY_BASE_DUMMY="1",
-                    PRUNER_WORKLOAD_COVERAGE=COVERAGE)
-    manifest = json.loads((args.workload_dir / "coverage.json").read_text())
-    (app / "tmp").mkdir(exist_ok=True)
-    workload = "tmp/pruner_workload.rb"
-    shutil.copyfile(args.workload_dir / "workload.rb", app / workload)
-    draft = {**manifest, "canary": {"review_required": True}, "rollback": {"review_required": True}}
-    (app / COVERAGE).write_text(json.dumps(draft, indent=2))
-    (app / "config/database.yml").write_text("production:\n  primary:\n    adapter: sqlite3\n    database: tmp/pruner-primary.sqlite3\n  cache:\n    adapter: sqlite3\n    database: tmp/pruner-cache.sqlite3\n")
+class ReleaseVerifier
+  REPO = Pathname.new(__dir__).parent.realpath
+  PROFILE = "config/rails_dependency_pruner_profile.json"
+  COVERAGE = "tmp/coverage.json"
+  RUNTIME = "tmp/runtime.json"
+  WORKLOAD = "tmp/pruner_workload.rb"
+  PREFIX = "RAILS_DEPENDENCY_PRUNER_"
 
-    if args.linux_image:
-        # Keep the path gem and executable registration across fresh Ruby processes.
-        # The deploy image's entrypoint prepares its own production DB; skip it.
-        container_gc = [flag for key, value in gc_env.items() for flag in ("--env", f"{key}={value}")]
-        cache_mount = ["--mount", f"type=volume,dst={app}/vendor/pruner-cache"] if args.precompiled_iseq else []
-        container = subprocess.check_output([
-            "docker", "run", "--pull=never", "--rm", "--detach", "--network", "none",
-            "--entrypoint", "sleep", "--user", "0:0", "--workdir", str(app),
-            "--volume", f"{root}:{root}:rw", "--volume", f"{gem}:{gem}:ro",
-            "--env", "BUNDLE_DEPLOYMENT=0",
-            "--env", "SECRET_KEY_BASE_DUMMY=1", "--env", "RAILS_ENV=production",
-            "--env", "RACK_ENV=production", "--env", f"PRUNER_WORKLOAD_COVERAGE={COVERAGE}",
-            *cache_mount, *container_gc, args.linux_image, "infinity"
-        ], text=True).strip()
-        atexit.register(subprocess.run, ["docker", "rm", "-f", container],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+  def self.executable(name)
+    ENV.fetch("PATH").split(File::PATH_SEPARATOR).each do |dir|
+      path = File.expand_path(name, dir)
+      return path if File.file?(path) && File.executable?(path)
+    end
+    nil
+  end
 
-    def run(name, *cmd, env=None):
-        if args.linux_image:
-            args_env = [arg for key, value in (env or {}).items() for arg in ["--env", f"{key}={value}"]]
-            command = ["docker", "exec", *args_env, container, "env", "-u", "DATABASE_URL", "bundle", *cmd]
-            child_env = None
-        else:
-            command = [*sandbox, str(args.bundle), *cmd]
-            child_env = {**safe_env, **gc_env, **(env or {})}
-        result = subprocess.run(command, cwd=app, env=child_env, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        logfile = root / (name + ".log")
-        logfile.write_text(result.stdout)
-        if result.returncode:
-            try:
-                error = json.loads(result.stdout)["errors"]
-            except (ValueError, KeyError):
-                error = result.stdout[-3000:]
-            sys.exit(f"{name} exited {result.returncode}. See {logfile}\n{error}")
-        return result
+  def self.parse(argv)
+    parser = OptionParser.new do |opts|
+      opts.banner = "Usage: #{File.basename($PROGRAM_NAME)} APP --workload-dir DIR [options]"
+      opts.separator "Exercise the installed gem against a disposable Rails application archive without network access."
+      opts.separator "APP is a local Rails Git checkout. Only committed HEAD is read."
+      opts.accept(Pathname) { |value| Pathname.new(value) }
+      opts.on("--workload-dir DIR", Pathname, "Directory containing the application's coverage.json and workload.rb")
+      opts.on("--extra-requests N", OptionParser::DecimalInteger, "Requests made once after the repeated route list")
+      opts.on("--bundle PATH", "Bundler executable for the app's Ruby/gemset")
+      opts.on("--gem-source DIR", Pathname, "Working gem directory or a previous run's rails_dependency_pruner snapshot")
+      opts.on("--linux-image IMAGE", "Local Linux image with this application bundle installed")
+      opts.on("--no-warm-active-record", "Measure the same workload with only --disable-eager-load")
+      opts.on("--noop-railties", "Generate the reviewed optional railtie markers")
+      opts.on("--precompiled-iseq", "Precompile the locked Bootsnap ISeq cache for the profile")
+      opts.on("--warm-router", "Prepare the Rails route matcher before serving traffic")
+      opts.on("--cache-static-paths", "Reuse static filenames for reviewed paths")
+      opts.on("--gc-growth-factor FACTOR", Float, "RUBY_GC_HEAP_GROWTH_FACTOR for all variants")
+      opts.on("--gc-free-slots-min-ratio RATIO", Float, "RUBY_GC_HEAP_FREE_SLOTS_MIN_RATIO for all variants")
+      opts.on("--gc-free-slots-goal-ratio RATIO", Float, "RUBY_GC_HEAP_FREE_SLOTS_GOAL_RATIO for all variants")
+      opts.on("--runs N", OptionParser::DecimalInteger, "Runs per variant (default 5)")
+      opts.on("--request-rounds N", OptionParser::DecimalInteger, "Repeated request rounds (default 10)")
+      opts.on("--output DIR", Pathname, "New directory for the isolated application, logs, and reports")
+      opts.on_tail("-h", "--help", "Show this help") do
+        puts opts
+        exit
+      end
+    end
+    # OptionParser accepts the next flag as a path or image name. A missing
+    # value must fail before we create an evidence directory or start Docker.
+    required = parser.top.list.grep(OptionParser::Switch::RequiredArgument).flat_map(&:long)
+    argv.each_cons(2) do |flag, following|
+      break if %w[-- -h --help].include?(flag)
+      next unless flag.start_with?("--")
+      next unless required.any? { |option| option.start_with?(flag) }
+      next if following == "-" || !following.start_with?("-")
+      next if following.match?(/\A-(?:\d+|\d*\.\d+)\z/)
+      raise OptionParser::MissingArgument, flag
+    end
+    parsed = {}
+    parser.permute!(argv, into: parsed)
+    parsed.transform_keys! { |flag| flag.to_s.tr("-", "_").to_sym }
+    options = {
+      bundle: executable("bundle"),
+      gem_source: REPO,
+      extra_requests: 0,
+      warm_active_record: parsed.delete(:no_warm_active_record) { true },
+      noop_railties: false,
+      precompiled_iseq: false,
+      warm_router: false,
+      cache_static_paths: false,
+      runs: 5,
+      request_rounds: 10
+    }.merge(parsed)
+    raise OptionParser::MissingArgument, "APP" if argv.empty?
+    raise OptionParser::InvalidArgument, "expected exactly one APP" if argv.size > 1
+    raise OptionParser::MissingArgument, "--workload-dir" unless options[:workload_dir]
+    raise OptionParser::InvalidArgument, "--extra-requests must be nonnegative" if options[:extra_requests].negative?
+    if %w[workload.rb coverage.json].any? { |name| !(options[:workload_dir] / name).file? }
+      raise OptionParser::InvalidArgument, "--workload-dir requires workload.rb and coverage.json"
+    end
+    if options[:linux_image]
+      raise OptionParser::InvalidArgument, "--linux-image requires Docker" unless executable("docker")
+    elsif RUBY_PLATFORM.include?("darwin") && executable("sandbox-exec")
+      options[:sandbox] = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]
+    elsif RUBY_PLATFORM.include?("linux") && executable("unshare")
+      options[:sandbox] = %w[unshare --user --map-root-user --net]
+    else
+      raise OptionParser::InvalidArgument, "network isolation requires macOS sandbox-exec or Linux unshare"
+    end
+    if !options[:linux_image] && !options[:bundle]
+      raise OptionParser::MissingArgument, "pass --bundle for the app's local bundle"
+    end
+    if options[:runs] < 1 || options[:request_rounds] < 1
+      raise OptionParser::InvalidArgument, "runs and request rounds must be positive"
+    end
+    gc = {}
+    if (factor = options[:gc_growth_factor])
+      if !factor.finite? || factor <= 1
+        raise OptionParser::InvalidArgument, "--gc-growth-factor must be finite and greater than 1"
+      end
+      gc["RUBY_GC_HEAP_GROWTH_FACTOR"] = factor.to_s
+    end
+    %w[min goal].each do |kind|
+      ratio = options[:"gc_free_slots_#{kind}_ratio"]
+      next unless ratio
+      if ratio <= 0 || ratio >= 1 || !ratio.finite?
+        raise OptionParser::InvalidArgument, "--gc-free-slots-#{kind}-ratio must be between 0 and 1"
+      end
+      gc["RUBY_GC_HEAP_FREE_SLOTS_#{kind.upcase}_RATIO"] = ratio.to_s
+    end
+    new(argv.first, options, gc)
+  rescue OptionParser::ParseError => error
+    warn parser.banner, error.message
+    exit 2
+  end
 
-    def cli(name, *cmd):
-        return run(name, "exec", "rails-dependency-pruner", *cmd)
+  def initialize(source, options, gc)
+    @source = source
+    @options = options
+    @gc = gc
+    @engines = {}
+  end
 
-    original_engines = {}
-
-    def verify_mode(name, mode=None, disabled=False, profile_id=None, rounds=1):
-        env = {"PRUNER_WORKLOAD_ROUNDS": str(rounds)}
-        if mode:
-            env.update({PREFIX+"EARLY": "1", PREFIX+"MODE": mode, PREFIX+"PROFILE": PROFILE,
-                        PREFIX+"EARLY_OUTPUT": str(root / (name + "-events.json"))})
-        if profile_id:
-            env[PREFIX+"PROFILE_ID"] = profile_id
-        if disabled:
-            env[PREFIX+"DISABLE"] = "1"
-        result = run(name, "exec", "ruby", workload, env=env)
-        payload = json.loads(result.stdout.strip().splitlines()[-1])
-        transformed = mode in ("canary", "production") and not disabled
-        if payload["eager_load"] == transformed:
-            sys.exit(f"{name}: unexpected eager loading state")
-        if payload["request_count"] != len(manifest["requests"]["paths"]) * rounds + args.extra_requests:
-            sys.exit(f"{name}: incomplete workload")
-        if not transformed and any(payload.get(key) != value for key, value in original_engines.items()):
-            sys.exit(f"{name}: original framework loading was not restored")
-        event_file = root / (name + "-events.json")
-        if event_file.is_file() != (bool(mode) and not disabled):
-            sys.exit(f"{name}: unexpected telemetry state")
-        if mode and not disabled:
-            events = json.loads(event_file.read_text())
-            if events["mode"] != mode or events["profile_id"] != profile_id:
-                sys.exit(f"{name}: telemetry is for a different profile or mode")
-            if transformed and events["unexpected_events_count"] != 0:
-                sys.exit(f"{name}: unexpected runtime events")
-        return payload
-
-    print("Installing from the working gem and seeding the isolated database", flush=True)
+  def verify
+    prepare_files
+    start_container if @options[:linux_image]
+    puts "Installing from the working gem and seeding the isolated database"
     startup = run("gc-startup", "exec", "ruby", "-w", "-e", "exit")
-    gc_diagnostics = [line for line in startup.stdout.splitlines() if line.startswith("RUBY_GC_")]
-    for line in gc_diagnostics:
-        if "ignored" in line:
-            print(line, file=sys.stderr, flush=True)
-    if args.linux_image:
-        run("assets", "exec", "ruby", "bin/rails", "assets:precompile")
-    run("seed", "exec", "ruby", workload, "seed")
+    @gc_diagnostics = startup.lines(chomp: true).grep(/\ARUBY_GC_/)
+    @gc_diagnostics.grep(/ignored/).each { |line| warn line }
+    run("assets", "exec", "ruby", "bin/rails", "assets:precompile") if @container
+    run("seed", "exec", "ruby", WORKLOAD, "seed")
     original = verify_mode("without-pruner")
-    original_engines.update({key: value for key, value in original.items() if key.endswith("_engine")})
-    # Offline deploy images omit test/development gems. Register only the new path
-    # source against the existing full release lock before Bundler validates it.
-    spec = run("local-gemspec", "exec", "ruby", "-rbundler", "-e",
-               "puts Bundler::LazySpecification.from_spec(Bundler.load_gemspec(ARGV.fetch(0))).to_lock",
-               str(gemspec)).stdout
-    with (app / "Gemfile").open("a") as gemfile:
-        gemfile.write(f'\ngem "rails_dependency_pruner", path: {json.dumps(str(gem))}\n')
-    lockfile = app / "Gemfile.lock"
-    dependencies = lockfile.read_text().replace("\nDEPENDENCIES\n", "\nDEPENDENCIES\n  rails_dependency_pruner!\n")
-    lockfile.write_text(f"PATH\n  remote: {gem}\n  specs:\n{spec.rstrip()}\n\n{dependencies}")
-    run("bundle-install", "install", "--local")
-    cli("make-shim", "shim", "--app", ".", "--patch", "tmp/shim.patch")
-    if args.linux_image:
-        # git apply atomically replaces boot.rb. A running Colima mount can keep the
-        # unlinked inode cached; validate the real patch separately, then update
-        # boot.rb from inside the container hosting the application.
-        staged = root / "shim-review"
-        (staged / "config").mkdir(parents=True)
-        boot = Path("config/boot.rb")
-        shutil.copyfile(app / boot, staged / boot)
-        subprocess.run(["git", "apply", app / "tmp/shim.patch"], cwd=staged, check=True)
-        subprocess.run(["docker", "exec", "-i", container, "sh", "-c", "cat > config/boot.rb"],
-                       input=(staged / boot).read_bytes(), check=True)
-    else:
-        subprocess.run(["git", "apply", "tmp/shim.patch"], cwd=app, check=True)
-    if args.precompiled_iseq:
-        run("precompile-iseq", "exec", "bootsnap", "--cache-dir", "vendor/pruner-cache", "precompile",
-            "-j", "0", "--no-yaml", "--gemfile", "app", "config", "lib")
+    @engines = original.select { |key, _| key.end_with?("_engine") }
+    install_gem_and_shim
     installed = verify_mode("installed-disabled")
     cli("runtime", "runtime", "collect", "--app", ".", "--coverage", COVERAGE, "--output", RUNTIME,
-        "--command", f"bundle exec ruby {workload}")
-    def plan(name):
-        warm = ["--warm-active-record"] if args.warm_active_record else []
-        if args.noop_railties:
-            warm.append("--noop-railties")
-        if args.precompiled_iseq:
-            warm.append("--precompiled-iseq")
-        if args.warm_router:
-            warm.append("--warm-router")
-        if args.cache_static_paths:
-            warm.append("--cache-static-paths")
-        cli(name, "plan", "--app", ".", "--coverage", COVERAGE, "--runtime-evidence", RUNTIME,
-            "--disable-eager-load", *warm, "--profile", PROFILE)
-        return json.loads((app / PROFILE).read_text())["profile_id"]
+      "--command", "bundle exec ruby #{WORKLOAD}")
 
-    print("Checking shadow, pinned canary and rollback before approval", flush=True)
+    puts "Checking shadow, pinned canary and rollback before approval"
     draft_id = plan("draft-plan")
-    shadow = verify_mode("shadow", "shadow", profile_id=draft_id)
-    draft_canary = verify_mode("draft-canary", "canary", profile_id=draft_id, rounds=args.request_rounds)
-    draft_rollback = verify_mode("draft-rollback", "production", disabled=True, profile_id=draft_id)
-    manifest["canary"]["request_count"] = draft_canary["request_count"]
-    manifest["canary"]["unexpected_events_count"] = json.loads((root / "draft-canary-events.json").read_text())["unexpected_events_count"]
-    manifest["rollback"]["disable_env_tested"] = draft_rollback["eager_load"]
-    (app / COVERAGE).write_text(json.dumps(manifest, indent=2))
-    pid = plan("plan")
-    modes = {"without_pruner": original, "installed_disabled": installed, "shadow": shadow,
-             "canary": verify_mode("canary", "canary", profile_id=pid, rounds=args.request_rounds),
-             "rollback": verify_mode("rollback", "production", disabled=True, profile_id=pid)}
-    (root / "modes.json").write_text(json.dumps(modes, indent=2))
-    for target in ["environment", "requests"]:
-        options = ["--request-rounds", str(args.request_rounds)] if target == "requests" else []
-        print(f"Measuring {target} with {args.runs} runs per variant", flush=True)
-        cli(target, "measure", "--app", ".", "--target", target, "--runs", str(args.runs), "--coverage", COVERAGE,
-            "--profile", PROFILE, "--variants", "baseline,canary", "--output", f"tmp/{target}.json", *options)
-    cli("approve", "approve", "--app", ".", "--coverage", COVERAGE, "--runtime-evidence", RUNTIME,
-        "--profile", PROFILE, "--measurements", "tmp/environment.json,tmp/requests.json",
-        "--approved-by", "isolated-release-benchmark", "--json")
-    approved = json.loads((app / PROFILE).read_text())
-    if approved["safety"]["production_allowed"] is not True:
-        sys.exit("Verifier did not approve production")
-    # Rehearse the same two-file patch that gets reviewed for release. Leave
-    # the previously staged generic boot shim in place and verify its outputs.
-    approved_source = "tmp/approved-profile.json"
-    if args.linux_image:
-        subprocess.run(["docker", "exec", container, "mv", PROFILE, approved_source], check=True)
-    else:
-        (app / PROFILE).rename(app / approved_source)
-    cli("rollout", "rollout", "--app", ".", "--profile", approved_source,
-        "--coverage", COVERAGE, "--patch", "tmp/rollout.patch", "--json")
-    subprocess.run(["git", "apply", "--check", "tmp/rollout.patch"], cwd=app, check=True)
-    subprocess.run(["git", "apply", "tmp/rollout.patch"], cwd=app, check=True)
-    deployed = json.loads((app / PROFILE).read_text())
-    if deployed != approved or (app / "config/pruner_coverage.yml").read_bytes() != (app / COVERAGE).read_bytes():
-        sys.exit("Rollout patch did not recreate the approved profile and coverage")
-    cli("approved-requests", "measure", "--app", ".", "--target", "requests", "--runs", str(args.runs),
-        "--request-rounds", str(args.request_rounds), "--coverage", COVERAGE, "--profile", PROFILE,
-        "--variants", "baseline,production", "--output", "tmp/approved-requests.json")
-    samples = {"baseline": [], "production": []}
-    for i in range(args.runs):
-        order = ["baseline", "production"] if i % 2 == 0 else ["production", "baseline"]
-        for variant in order:
-            mode = "production" if variant == "production" else None
-            sample = verify_mode(f"{variant}-{i}", mode, profile_id=approved["profile_id"], rounds=args.request_rounds)
-            samples[variant].append(sample)
-    modes["paired"] = samples
-    modes["production_rollback"] = verify_mode("production-rollback", "production", True, approved["profile_id"])
-    (root / "modes.json").write_text(json.dumps(modes, indent=2))
-    before, after = samples["baseline"], samples["production"]
-    median = statistics.median
-    phase_summary = {}
-    for phase in before[0]["phases"]:
-        values = {}
-        for metric in before[0]["phases"][phase]:
-            left = median(row["phases"][phase][metric] for row in before)
-            right = median(row["phases"][phase][metric] for row in after)
-            values[metric] = {"baseline": left, "production": right, "delta": round(right - left, 3)}
-        phase_summary[phase] = values
-    memory = phase_summary["after_gc"]["rss_kib"]
-    request_report = json.loads((app / "tmp/approved-requests.json").read_text())
-    request_stats = request_report["variants"]
-    request_saved = request_stats["baseline"]["rss_kb_median"] - request_stats["production"]["rss_kb_median"]
-    gate_kib = manifest["memory_policy"]["min_total_savings_mib"] * 1024
-    metrics = {}
-    for name in ("allocated_objects", "gc_time_ms", "collections"):
-        def process_delta(row):
-            phases = row["phases"]
-            return phases["after_gc"][name] - phases["before_boot"][name]
-        left, right = median(map(process_delta, before)), median(map(process_delta, after))
-        metrics[name] = {"baseline": round(left, 3), "production": round(right, 3), "delta": round(right - left, 3)}
-    report = {
-        "app_revision": revision,
-        "gem_source_sha256": source_digest.hexdigest(),
-        "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "environment": approved["environment"],
-        "tool": approved["tool"],
-        "image": args.linux_image,
-        "warm_active_record": args.warm_active_record,
-        "warm_router": args.warm_router,
-        "cache_static_paths": args.cache_static_paths,
-        "precompiled_iseq": args.precompiled_iseq,
-        "noop_railties": approved.get("extreme_boot", {}).get("noop_railties", []),
-        "ruby_gc_settings": gc_env,
-        "ruby_gc_startup_diagnostics": gc_diagnostics,
-        "workload_yjit_enabled": {name: sorted({row["yjit_enabled"] for row in rows})
-                                 for name, rows in samples.items()},
-        "profile_id": approved["profile_id"],
-        "runs": args.runs,
-        "request_rounds": args.request_rounds,
-        "approved_request_savings_kib": request_saved,
-        "approved_request_memory_goal_met": request_saved >= gate_kib,
-        "full_workload_savings_kib": -memory["delta"],
-        "full_workload_memory_goal_met": -memory["delta"] >= gate_kib,
-        "full_workload_gc": metrics,
-        "full_workload_phases": phase_summary,
+    shadow = verify_mode("shadow", mode: "shadow", profile_id: draft_id)
+    canary = verify_mode("draft-canary", mode: "canary", profile_id: draft_id, rounds: @options[:request_rounds])
+    rollback = verify_mode("draft-rollback", mode: "production", disabled: true, profile_id: draft_id)
+    @manifest.fetch("canary")["request_count"] = canary.fetch("request_count")
+    events = read_json(@root / "draft-canary-events.json")
+    @manifest.fetch("canary")["unexpected_events_count"] = events.fetch("unexpected_events_count")
+    @manifest.fetch("rollback")["disable_env_tested"] = rollback.fetch("eager_load")
+    write_json(@app / COVERAGE, @manifest)
+    profile_id = plan("plan")
+    modes = {
+      "without_pruner" => original,
+      "installed_disabled" => installed,
+      "shadow" => shadow,
+      "canary" => verify_mode("canary", mode: "canary", profile_id:, rounds: @options[:request_rounds]),
+      "rollback" => verify_mode("rollback", mode: "production", disabled: true, profile_id:)
     }
-    (root / "run.json").write_text(json.dumps(report, indent=2))
-    print(f"Approved requests saved {request_saved / 1024:.2f} MiB per process.")
-    print(f"Full workload saved {-memory['delta'] / 1024:.2f} MiB per process; minimum goal {gate_kib / 1024:g} MiB.")
-    print(f"Raw samples, phase medians and GC counters: {root / 'run.json'}")
+    write_json(@root / "modes.json", modes)
+    approved = approve_and_rehearse
+    profile_id = approved.fetch("profile_id")
+    samples = { "baseline" => [], "production" => [] }
+    @options[:runs].times do |index|
+      order = index.even? ? samples.keys : samples.keys.reverse
+      order.each do |variant|
+        mode = variant == "production" ? variant : nil
+        sample = verify_mode("#{variant}-#{index}", mode:, profile_id:, rounds: @options[:request_rounds])
+        samples.fetch(variant) << sample
+      end
+    end
+    modes["paired"] = samples
+    modes["production_rollback"] = verify_mode("production-rollback", mode: "production", disabled: true, profile_id:)
+    write_json(@root / "modes.json", modes)
+    report(approved, samples)
+  ensure
+    system("docker", "rm", "-f", @container, out: File::NULL, err: File::NULL) if @container
+  end
 
+  private
 
-if __name__ == "__main__":
-    if sys.argv[1:2] == ["--sandbox-ps"]:
-        sandbox_ps(sys.argv[2:])
-    else:
-        main()
+  def read_json(path)
+    JSON.parse(path.read)
+  end
+
+  def write_json(path, value)
+    path.write(JSON.pretty_generate(value, ascii_only: true))
+  end
+
+  def prepare_files
+    if (output = @options[:output])
+      FileUtils.mkdir_p(output.dirname)
+      output.mkdir
+      @root = output.realpath
+    else
+      parent = REPO / "tmp" if @options[:linux_image]
+      FileUtils.mkdir_p(parent) if parent
+      @root = Pathname.new(Dir.mktmpdir("rails-pruner-", parent)).realpath
+    end
+    puts "Artifacts: #{@root}"
+    @app = @root / "application"
+    @app.mkdir
+    @revision = capture("git", "-C", @source, "rev-parse", "HEAD").strip
+    Tempfile.create("rails-pruner-archive", binmode: true) do |archive|
+      system("git", "-C", @source, "archive", @revision, out: archive, exception: true)
+      archive.rewind
+      system("tar", "-xf", "-", "-C", @app.to_s, in: archive, exception: true)
+    end
+
+    @gem_dir = @root / "rails_dependency_pruner"
+    @gem_dir.mkdir
+    @gemspec = @gem_dir / "rails_dependency_pruner.gemspec"
+    source = @options.fetch(:gem_source)
+    %w[lib config exe].each do |dir|
+      system("cp", "-RLp", (source / dir).to_s, (@gem_dir / dir).to_s, exception: true)
+    end
+    FileUtils.copy_file(source / @gemspec.basename, @gemspec)
+    digest = Digest::SHA256.new
+    files = Dir.glob("**/*", File::FNM_DOTMATCH, base: @gem_dir).sort_by { |path| path.split("/") }
+    files.each do |relative|
+      path = @gem_dir / relative
+      next unless path.file?
+      digest << relative << "\0" << Digest::SHA256.file(path).digest
+    end
+    @source_digest = digest.hexdigest
+    bindir = @root / "bin"
+    bindir.mkdir
+    if RUBY_PLATFORM.include?("darwin") && !@options[:linux_image]
+      ps = bindir / "ps"
+      # Ruby 4 ships Fiddle as a bundled gem. Use the verifier's Ruby and gem paths
+      # even when Bundler isolated the measured app and injected its own RUBYOPT.
+      gem_path = (Gem.path | [Gem.default_dir]).join(File::PATH_SEPARATOR)
+      command = Shellwords.join(["env", "GEM_PATH=#{gem_path}", RbConfig.ruby, "--disable=rubyopt",
+        File.realpath(__FILE__), "--sandbox-ps"])
+      ps.write(%(#!/bin/sh\nexec #{command} "$@"\n))
+      ps.chmod(0o755)
+    end
+    @base_env = {
+      "RAILS_ENV" => "production",
+      "RACK_ENV" => "production",
+      "SECRET_KEY_BASE_DUMMY" => "1",
+      "PRUNER_WORKLOAD_COVERAGE" => COVERAGE
+    }
+    @host_env = ENV.to_h.slice("HOME", "TMPDIR", "GEM_HOME", "GEM_PATH", "LANG").merge(@base_env, @gc)
+    bundle_dir = File.dirname(File.absolute_path(@options[:bundle] || "bundle"))
+    @host_env["PATH"] = [bindir, bundle_dir, ENV.fetch("PATH")].join(File::PATH_SEPARATOR)
+    fixture = @options.fetch(:workload_dir)
+    @manifest = read_json(fixture / "coverage.json")
+    FileUtils.mkdir_p(@app / "tmp")
+    FileUtils.copy_file(fixture / "workload.rb", @app / WORKLOAD)
+    draft = @manifest.merge("canary" => { "review_required" => true }, "rollback" => { "review_required" => true })
+    write_json(@app / COVERAGE, draft)
+    (@app / "config/database.yml").write(<<~YAML)
+      production:
+        primary:
+          adapter: sqlite3
+          database: tmp/pruner-primary.sqlite3
+        cache:
+          adapter: sqlite3
+          database: tmp/pruner-cache.sqlite3
+    YAML
+  end
+
+  def capture(*command)
+    output, status = Open3.capture2(*command)
+    abort "#{command.first} exited #{status.exitstatus || status.termsig}" unless status.success?
+    output
+  end
+
+  def env_flags(env)
+    env.flat_map { |key, value| ["--env", "#{key}=#{value}"] }
+  end
+
+  def start_container
+    # Keep the path gem registered across processes. Skip the deploy image's DB entrypoint.
+    mount = @options[:precompiled_iseq] ? ["--mount", "type=volume,dst=#{@app}/vendor/pruner-cache"] : []
+    env = @base_env.merge(@gc, "BUNDLE_DEPLOYMENT" => "0")
+    @container = capture(
+      "docker", "run", "--pull=never", "--rm", "--detach", "--network", "none",
+      "--entrypoint", "sleep", "--user", "0:0", "--workdir", @app.to_s,
+      "--volume", "#{@root}:#{@root}:rw", "--volume", "#{@gem_dir}:#{@gem_dir}:ro",
+      *env_flags(env), *mount, @options.fetch(:linux_image), "infinity"
+    ).strip
+  end
+
+  def run(name, *arguments, env: {})
+    if @container
+      command = ["docker", "exec", *env_flags(env), @container, "env", "-u", "DATABASE_URL", "bundle", *arguments]
+      output, status = Open3.capture2e(*command, chdir: @app)
+    else
+      command = [*@options.fetch(:sandbox), @options.fetch(:bundle), *arguments]
+      output, status = Open3.capture2e(@host_env.merge(env), *command, chdir: @app, unsetenv_others: true)
+    end
+    logfile = @root / "#{name}.log"
+    logfile.write(output)
+    if !status.success?
+      detail = begin
+        JSON.parse(output).fetch("errors")
+      rescue JSON::ParserError, KeyError, TypeError, NoMethodError
+        output[-3000..] || output
+      end
+      abort "#{name} exited #{status.exitstatus || status.termsig}. See #{logfile}\n#{detail}"
+    end
+    output
+  end
+
+  def cli(name, *arguments)
+    run(name, "exec", "rails-dependency-pruner", *arguments)
+  end
+
+  def verify_mode(name, mode: nil, disabled: false, profile_id: nil, rounds: 1)
+    event_file = @root / "#{name}-events.json"
+    env = { "PRUNER_WORKLOAD_ROUNDS" => rounds.to_s }
+    if mode
+      env["#{PREFIX}EARLY"] = "1"
+      env["#{PREFIX}MODE"] = mode
+      env["#{PREFIX}PROFILE"] = PROFILE
+      env["#{PREFIX}EARLY_OUTPUT"] = event_file.to_s
+    end
+    env["#{PREFIX}PROFILE_ID"] = profile_id if profile_id
+    env["#{PREFIX}DISABLE"] = "1" if disabled
+    output = run(name, "exec", "ruby", WORKLOAD, env:)
+    payload = JSON.parse(output.strip.lines.last)
+    transformed = %w[canary production].include?(mode) && !disabled
+    abort "#{name}: unexpected eager loading state" if payload.fetch("eager_load") == transformed
+    expected = @manifest.fetch("requests").fetch("paths").size * rounds + @options[:extra_requests]
+    abort "#{name}: incomplete workload" if payload.fetch("request_count") != expected
+    if !transformed && @engines.any? { |key, value| payload[key] != value }
+      abort "#{name}: original framework loading was not restored"
+    end
+    telemetry = !mode.nil? && !disabled
+    abort "#{name}: unexpected telemetry state" if event_file.file? != telemetry
+    if telemetry
+      events = read_json(event_file)
+      if events.fetch("mode") != mode || events.fetch("profile_id") != profile_id
+        abort "#{name}: telemetry is for a different profile or mode"
+      end
+      if transformed && events.fetch("unexpected_events_count") != 0
+        abort "#{name}: unexpected runtime events"
+      end
+    end
+    payload
+  end
+
+  def install_gem_and_shim
+    # Offline deploy images omit test/development gems. Register just the new
+    # path gem against the existing full release lock before Bundler validates it.
+    spec = run("local-gemspec", "exec", "ruby", "-rbundler", "-e",
+      "puts Bundler::LazySpecification.from_spec(Bundler.load_gemspec(ARGV.fetch(0))).to_lock", @gemspec.to_s)
+    (@app / "Gemfile").open("a") { |file| file.puts "\ngem \"rails_dependency_pruner\", path: #{@gem_dir.to_s.dump}" }
+    lockfile = @app / "Gemfile.lock"
+    dependencies = lockfile.read.sub("\nDEPENDENCIES\n", "\nDEPENDENCIES\n  rails_dependency_pruner!\n")
+    lockfile.write("PATH\n  remote: #{@gem_dir}\n  specs:\n#{spec.rstrip}\n\n#{dependencies}")
+    run("bundle-install", "install", "--local")
+    cli("make-shim", "shim", "--app", ".", "--patch", "tmp/shim.patch")
+    if @container
+      # Colima can cache the old inode after git apply replaces boot.rb on the host.
+      # Apply the real patch in a staging area, then update the container's existing file.
+      staged = @root / "shim-review"
+      FileUtils.mkdir_p(staged / "config")
+      boot = "config/boot.rb"
+      FileUtils.copy_file(@app / boot, staged / boot)
+      system("git", "apply", (@app / "tmp/shim.patch").to_s, chdir: staged, exception: true)
+      (staged / boot).open("rb") do |file|
+        system("docker", "exec", "-i", @container, "sh", "-c", "cat > config/boot.rb", in: file, exception: true)
+      end
+    else
+      system("git", "apply", "tmp/shim.patch", chdir: @app, exception: true)
+    end
+    if @options[:precompiled_iseq]
+      run("precompile-iseq", "exec", "bootsnap", "--cache-dir", "vendor/pruner-cache", "precompile",
+        "-j", "0", "--no-yaml", "--gemfile", "app", "config", "lib")
+    end
+  end
+
+  def plan(name)
+    enabled = %i[warm_active_record noop_railties precompiled_iseq warm_router cache_static_paths]
+    flags = enabled.filter_map { |key| "--#{key.to_s.tr('_', '-')}" if @options[key] }
+    cli(name, "plan", "--app", ".", "--coverage", COVERAGE, "--runtime-evidence", RUNTIME,
+      "--disable-eager-load", *flags, "--profile", PROFILE)
+    read_json(@app / PROFILE).fetch("profile_id")
+  end
+
+  def approve_and_rehearse
+    %w[environment requests].each do |target|
+      options = target == "requests" ? ["--request-rounds", @options[:request_rounds].to_s] : []
+      puts "Measuring #{target} with #{@options[:runs]} runs per variant"
+      cli(target, "measure", "--app", ".", "--target", target, "--runs", @options[:runs].to_s,
+        "--coverage", COVERAGE, "--profile", PROFILE, "--variants", "baseline,canary",
+        "--output", "tmp/#{target}.json", *options)
+    end
+    cli("approve", "approve", "--app", ".", "--coverage", COVERAGE, "--runtime-evidence", RUNTIME,
+      "--profile", PROFILE, "--measurements", "tmp/environment.json,tmp/requests.json",
+      "--approved-by", "isolated-release-benchmark", "--json")
+    approved = read_json(@app / PROFILE)
+    abort "Verifier did not approve production" if approved.dig("safety", "production_allowed") != true
+
+    # Rehearse the reviewed two-file rollout with the previously staged generic shim.
+    source = "tmp/approved-profile.json"
+    if @container
+      system("docker", "exec", @container, "mv", PROFILE, source, exception: true)
+    else
+      (@app / PROFILE).rename(@app / source)
+    end
+    cli("rollout", "rollout", "--app", ".", "--profile", source, "--coverage", COVERAGE,
+      "--patch", "tmp/rollout.patch", "--json")
+    system("git", "apply", "--check", "tmp/rollout.patch", chdir: @app, exception: true)
+    system("git", "apply", "tmp/rollout.patch", chdir: @app, exception: true)
+    deployed = read_json(@app / PROFILE)
+    if deployed != approved || !FileUtils.compare_file(@app / "config/pruner_coverage.yml", @app / COVERAGE)
+      abort "Rollout patch did not recreate the approved profile and coverage"
+    end
+    cli("approved-requests", "measure", "--app", ".", "--target", "requests", "--runs", @options[:runs].to_s,
+      "--request-rounds", @options[:request_rounds].to_s, "--coverage", COVERAGE, "--profile", PROFILE,
+      "--variants", "baseline,production", "--output", "tmp/approved-requests.json")
+    approved
+  end
+
+  def median(values)
+    sorted = values.sort
+    midpoint = sorted.size / 2
+    return sorted.fetch(midpoint) if sorted.size.odd?
+
+    (sorted.fetch(midpoint - 1) + sorted.fetch(midpoint)) / 2.0
+  end
+
+  def comparison(samples, &metric)
+    left = median(samples.fetch("baseline").map(&metric))
+    right = median(samples.fetch("production").map(&metric))
+    { "baseline" => left, "production" => right, "delta" => (right - left).round(3, half: :even) }
+  end
+
+  def report(approved, samples)
+    phases = samples.fetch("baseline").first.fetch("phases").to_h do |phase, metrics|
+      summary = metrics.each_key.to_h do |name|
+        [name, comparison(samples) { |row| row.fetch("phases").fetch(phase).fetch(name) }]
+      end
+      [phase, summary]
+    end
+    memory_saved = -phases.fetch("after_gc").fetch("rss_kib").fetch("delta")
+    variants = read_json(@app / "tmp/approved-requests.json").fetch("variants")
+    baseline_rss = variants.fetch("baseline").fetch("rss_kb_median")
+    request_saved = baseline_rss - variants.fetch("production").fetch("rss_kb_median")
+    goal = @manifest.fetch("memory_policy").fetch("min_total_savings_mib") * 1024
+    gc_metrics = %w[allocated_objects gc_time_ms collections].to_h do |name|
+      summary = comparison(samples) do |row|
+        counters = row.fetch("phases")
+        counters.fetch("after_gc").fetch(name) - counters.fetch("before_boot").fetch(name)
+      end
+      [name, summary.transform_values { |value| value.round(3, half: :even) }]
+    end
+    yjit = samples.transform_values do |rows|
+      rows.map { |row| row.fetch("yjit_enabled") }.uniq.sort_by { |enabled| enabled ? 1 : 0 }
+    end
+    result = {
+      "app_revision" => @revision,
+      "gem_source_sha256" => @source_digest,
+      "finished_at" => Time.now.getlocal("+00:00").iso8601(6),
+      "environment" => approved.fetch("environment"),
+      "tool" => approved.fetch("tool"),
+      "image" => @options[:linux_image],
+      "warm_active_record" => @options[:warm_active_record],
+      "warm_router" => @options[:warm_router],
+      "cache_static_paths" => @options[:cache_static_paths],
+      "precompiled_iseq" => @options[:precompiled_iseq],
+      "noop_railties" => approved.fetch("extreme_boot", {}).fetch("noop_railties", []),
+      "ruby_gc_settings" => @gc,
+      "ruby_gc_startup_diagnostics" => @gc_diagnostics,
+      "workload_yjit_enabled" => yjit,
+      "profile_id" => approved.fetch("profile_id"),
+      "runs" => @options[:runs],
+      "request_rounds" => @options[:request_rounds],
+      "approved_request_savings_kib" => request_saved,
+      "approved_request_memory_goal_met" => request_saved >= goal,
+      "full_workload_savings_kib" => memory_saved,
+      "full_workload_memory_goal_met" => memory_saved >= goal,
+      "full_workload_gc" => gc_metrics,
+      "full_workload_phases" => phases
+    }
+    write_json(@root / "run.json", result)
+    puts format("Approved requests saved %.2f MiB per process.", request_saved / 1024.0)
+    puts format("Full workload saved %.2f MiB per process; minimum goal %g MiB.", memory_saved / 1024.0, goal / 1024.0)
+    puts "Raw samples, phase medians and GC counters: #{@root / 'run.json'}"
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  $stdout.sync = true
+  ReleaseVerifier.parse(ARGV).verify
+end
