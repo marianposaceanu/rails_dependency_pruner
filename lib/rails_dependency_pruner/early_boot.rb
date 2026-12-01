@@ -834,8 +834,7 @@ module RailsDependencyPruner
         rails_version: Gem.loaded_specs["railties"]&.version&.to_s,
         rails_env: ENV["RAILS_ENV"] || ENV["RACK_ENV"] || "development",
       )
-      keys = ReleaseEnvironment::REQUIRED_KEYS + ["ruby_vm_settings"]
-      keys.each do |key|
+      ReleaseEnvironment::FINGERPRINT_KEYS.each do |key|
         if environment[key] != actual[key]
           raise UnsafeProfileError, "Deployment environment differs from the profile: #{key}"
         end

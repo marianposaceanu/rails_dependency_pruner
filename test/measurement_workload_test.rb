@@ -17,6 +17,8 @@ class MeasurementWorkloadTest < Minitest::Test
           end
 
           def self.initialize!
+            RubyVM::YJIT.enable if defined?(RubyVM::YJIT.enable)
+            File.write("observed-yjit", RailsDependencyPruner::ReleaseEnvironment.yjit_enabled?.to_s)
           end
 
           def self.call(env)
@@ -44,6 +46,8 @@ class MeasurementWorkloadTest < Minitest::Test
       assert status.success?, error
       baseline = JSON.parse(output).fetch("runs").fetch("baseline").first
       assert_equal [201, 201, 201], baseline.fetch("requests").map { |request| request.fetch("status") }
+      observed = File.read(File.join(dir, "observed-yjit")) == "true"
+      assert_equal observed, baseline.fetch("post_init_yjit_enabled")
       assert_equal 2, baseline.fetch("warmed_request_count")
       assert_kind_of Numeric, baseline.dig("warmed_gc_per_request", "gc_time_ms")
 

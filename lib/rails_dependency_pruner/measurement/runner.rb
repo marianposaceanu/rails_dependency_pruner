@@ -14,6 +14,7 @@ module RailsDependencyPruner
       BOOT_SCRIPT = <<~'RUBY'
         require "json"
         require "rails_dependency_pruner/measurement/memory_probe"
+        require "rails_dependency_pruner/release_environment"
 
         CONFIG_NAMESPACES = {
           "action_mailbox/engine" => "action_mailbox",
@@ -135,6 +136,9 @@ module RailsDependencyPruner
           Rails.application.initialize!
         end
         boot_finished_ms = monotonic_ms
+        if measure_target != "application"
+          post_init_yjit_enabled = RailsDependencyPruner::ReleaseEnvironment.yjit_enabled?
+        end
 
         if measure_target == "requests"
           require "rails_dependency_pruner/runtime/request_workload"
@@ -160,6 +164,7 @@ module RailsDependencyPruner
           warm_gc = probe.counter_change(gc_after_warmup, gc_finished)
           snapshot["warmed_gc_per_request"] = warm_gc.transform_values { |value| value.fdiv(count) }
         end
+        snapshot["post_init_yjit_enabled"] = post_init_yjit_enabled if measure_target != "application"
         snapshot["boot_time_ms"] = round_ms(boot_finished_ms - boot_started_ms)
         if measure_target == "requests"
           request_durations = requests.filter_map { |entry| entry["duration_ms"] }

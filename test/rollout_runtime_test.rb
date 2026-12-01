@@ -111,6 +111,16 @@ class RolloutRuntimeTest < Minitest::Test
     assert_rejected_profile("canary", "require a complete deployment environment")
   end
 
+  def test_deployment_rejects_different_ruby_build
+    @profile.payload["environment"]["ruby_patchlevel"] = RUBY_PATCHLEVEL + 1
+    assert_rejected_profile("canary", "Deployment environment differs from the profile: ruby_patchlevel")
+  end
+
+  def test_deployment_rejects_different_startup_yjit_state
+    @profile.payload["environment"]["startup_yjit_enabled"] = !RailsDependencyPruner::ReleaseEnvironment.yjit_enabled?
+    assert_rejected_profile("canary", "Deployment environment differs from the profile: startup_yjit_enabled")
+  end
+
   def test_deployment_rejects_different_vm_tuning
     @profile.payload["environment"]["ruby_vm_settings"] = { "RUBY_GC_HEAP_GROWTH_FACTOR" => "1.01" }
     assert_rejected_profile("canary", "Deployment environment differs from the profile: ruby_vm_settings")

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "profile_schema"
+require_relative "release_environment"
 
 module RailsDependencyPruner
   class ProfileValidator
@@ -54,14 +55,10 @@ module RailsDependencyPruner
         compare(errors, "tool.name", profile.payload.dig("tool", "name"), context.tool_context.fetch("name"))
         compare(errors, "tool.version", profile.payload.dig("tool", "version"), context.tool_context.fetch("version"))
         compare(errors, "tool.git_sha", profile.payload.dig("tool", "git_sha"), context.tool_context.fetch("git_sha"))
-        compare(errors, "environment.ruby_version", profile.payload.dig("environment", "ruby_version"), context.environment_context.fetch("ruby_version"))
-        compare(errors, "environment.rails_version", profile.payload.dig("environment", "rails_version"), context.environment_context.fetch("rails_version"))
-        compare(errors, "environment.bundler_version", profile.payload.dig("environment", "bundler_version"), context.environment_context.fetch("bundler_version"))
-        compare(errors, "environment.platform", profile.payload.dig("environment", "platform"), context.environment_context.fetch("platform"))
-        compare(errors, "environment.rails_env", profile.payload.dig("environment", "rails_env"), context.environment_context.fetch("rails_env"))
-        compare(errors, "environment.bundle_without", profile.payload.dig("environment", "bundle_without"), context.environment_context.fetch("bundle_without"))
-        compare(errors, "environment.bundle_with", profile.payload.dig("environment", "bundle_with"), context.environment_context.fetch("bundle_with"))
-        compare(errors, "environment.ruby_vm_settings", profile.payload.dig("environment", "ruby_vm_settings"), context.environment_context["ruby_vm_settings"])
+        actual_environment = context.environment_context
+        ReleaseEnvironment::FINGERPRINT_KEYS.each do |key|
+          compare(errors, "environment.#{key}", profile.payload.dig("environment", key), actual_environment[key])
+        end
         context.fingerprints_context.each do |key, value|
           next if key == "profile_id"
 
