@@ -5,6 +5,7 @@ require "pathname"
 
 require "prism"
 
+require_relative "app_usage"
 require_relative "rails_source"
 require_relative "source_digest"
 require_relative "version"
@@ -20,7 +21,7 @@ module RailsDependencyPruner
     def initialize(app_root:, rails_source:, scan_roots:, runtime_evidence_paths: [], coverage_path: nil, rails_env: nil)
       @app_root = Pathname.new(app_root).expand_path
       @rails_source = rails_source
-      @scan_roots = scan_roots.map(&:to_s).sort
+      @scan_roots = AppUsage.resolve_scan_roots(@app_root, scan_roots).map(&:to_s).sort
       @runtime_evidence_paths = runtime_evidence_paths.map(&:to_s).sort
       @coverage_path = resolve_app_path(coverage_path)
       @coverage_manifest = @coverage_path && CoverageManifest.load(@coverage_path)

@@ -776,6 +776,18 @@ class RailsDependencyPrunerTest < Minitest::Test
     end
   end
 
+  def test_default_scan_keeps_framework_references_from_local_engine_routes
+    Dir.mktmpdir do |dir|
+      config = Pathname.new(dir).join("engines/admin/config")
+      FileUtils.mkdir_p(config)
+      config.join("routes.rb").write('Admin::Engine.routes.draw { mount ActionCable.server => "/cable" }')
+      index = RailsDependencyPruner::ConstantIndex.build(rails_root: FAKE_RAILS_ROOT, frameworks: %w[actioncable])
+      usage = RailsDependencyPruner::AppUsage.scan(app_root: dir, index: index)
+      assert_includes usage.direct_rails_constants, "ActionCable::Channel::Base"
+      assert_includes usage.sorted_route_matches.map { |match| match.fetch("path") }, "engines/admin/config/routes.rb"
+    end
+  end
+
   def test_app_usage_filters_environment_configs_for_target_rails_env
     Dir.mktmpdir("rails_dependency_pruner_env_config") do |dir|
       app_root = File.join(dir, "app")
@@ -10779,7 +10791,11 @@ class RailsDependencyPrunerTest < Minitest::Test
       File.write(File.join(app_root, "lib/tasks/maintenance.rake"), <<~RAKE)
         namespace :maintenance do
           task :sweep do
+            if ENV["VERBOSE"]
+              puts "sweeping"
+            end
           end
+          task :verify
         end
 
         task "reports:daily" => :environment
@@ -10916,7 +10932,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       assert_equal ["medium"], smtp_settings.map { |entry| entry.fetch("risk") }
       assert_equal "config/initializers/email.rb", smtp_settings.first.fetch("path")
       assert_equal ["NotificationsChannel"], payload.dig("capabilities", "channels", "classes")
-      assert_equal %w[maintenance:sweep reports:daily], payload.dig("capabilities", "rake_tasks", "tasks").map { |entry| entry.fetch("name") }
+      assert_equal %w[maintenance:sweep maintenance:verify reports:daily], payload.dig("capabilities", "rake_tasks", "tasks").map { |entry| entry.fetch("name") }
       assert_equal "lib/tasks/maintenance.rake", payload.dig("capabilities", "rake_tasks", "tasks", 0, "path")
       assert_equal "AdminApp", payload.dig("capabilities", "mounted_rack_apps", 0, "target")
       assert_equal "/admin", payload.dig("capabilities", "mounted_rack_apps", 0, "mount_path")

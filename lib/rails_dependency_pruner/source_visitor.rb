@@ -19,12 +19,22 @@ module RailsDependencyPruner
       @namespace_stack = []
     end
 
+    def self.class_name_in(path, line: nil)
+      visitor = new(path: path, relative_path: path.to_s)
+      Prism.parse_file(path.to_s).value.accept(visitor)
+      classes = visitor.definitions.values.select { |definition| definition.kind == "class" }
+      return classes.first&.name if line.nil?
+
+      owner = classes.reverse_each.find { |definition| line.between?(definition.line, definition.end_line) }
+      owner&.name
+    end
+
     def visit_class_node(node)
-      visit_definition(:class, node.constant_path, node.superclass, node.body)
+      visit_definition(:class, node.constant_path, node.superclass, node.body, node.location.end_line)
     end
 
     def visit_module_node(node)
-      visit_definition(:module, node.constant_path, nil, node.body)
+      visit_definition(:module, node.constant_path, nil, node.body, node.location.end_line)
     end
 
     def visit_constant_path_node(node)
@@ -45,12 +55,12 @@ module RailsDependencyPruner
     end
 
     private
-      def visit_definition(kind, constant_node, superclass_node, body_node)
+      def visit_definition(kind, constant_node, superclass_node, body_node, end_line)
         raw_name = constant_name(constant_node)
         name = definition_name(raw_name, constant_node)
         superclass = constant_name(superclass_node)
 
-        add_definition(name, kind, constant_node, superclass)
+        add_definition(name, kind, constant_node, superclass, end_line: end_line)
 
         @owner_stack << name
         @namespace_stack << name
@@ -62,7 +72,7 @@ module RailsDependencyPruner
         @owner_stack.pop
       end
 
-      def add_definition(name, kind, node, superclass)
+      def add_definition(name, kind, node, superclass, end_line: nil)
         return if name.nil? || name.empty?
 
         @definitions[name] ||= ConstantDefinition.new(
@@ -71,6 +81,7 @@ module RailsDependencyPruner
           component: @component,
           path: @relative_path,
           line: node.location.start_line,
+          end_line: end_line,
           superclass: superclass,
           raw_references: Set.new,
           dependencies: Set.new,

@@ -7,6 +7,7 @@ module RailsDependencyPruner
     :component,
     :path,
     :line,
+    :end_line,
     :superclass,
     :raw_references,
     :dependencies,

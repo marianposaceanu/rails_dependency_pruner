@@ -24,7 +24,7 @@ module RailsDependencyPruner
     def initialize(app_root:, index:, scan_roots: DEFAULT_SCAN_ROOTS, feature_catalog: FeatureCatalog.default, rails_env: nil)
       @app_root = Pathname.new(app_root).expand_path
       @index = index
-      @scan_roots = scan_roots
+      @scan_roots = self.class.resolve_scan_roots(@app_root, scan_roots)
       @feature_catalog = feature_catalog
       @rails_env = rails_env&.to_s
       @references = []
@@ -35,6 +35,19 @@ module RailsDependencyPruner
       @dynamic_matches = []
       @require_matches = []
       @parse_errors = []
+    end
+
+    def self.resolve_scan_roots(app_root, roots)
+      return roots unless roots == DEFAULT_SCAN_ROOTS
+
+      root = Pathname.new(app_root)
+      components = SourceDigest.local_component_roots(root).flat_map do |component|
+        DEFAULT_SCAN_ROOTS.filter_map do |name|
+          directory = component.join(name)
+          directory.relative_path_from(root).to_s if directory.directory?
+        end
+      end
+      roots + components.sort
     end
 
     def self.scan(...)
@@ -191,7 +204,7 @@ module RailsDependencyPruner
       def ignored_environment_config?(relative_path)
         return false unless rails_env
 
-        match = relative_path.match(%r{\Aconfig/environments/([^/]+)\.rb\z})
+        match = relative_path.match(%r{(?:\A|/)config/environments/([^/]+)\.rb\z})
         match && match[1] != rails_env
       end
 

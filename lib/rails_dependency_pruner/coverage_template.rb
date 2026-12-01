@@ -3,6 +3,7 @@
 require "pathname"
 require "yaml"
 
+require_relative "source_visitor"
 require_relative "doctor"
 
 module RailsDependencyPruner
@@ -351,7 +352,7 @@ module RailsDependencyPruner
 
       def mailer_actions
         mailer_files.flat_map do |path|
-          class_name = class_name_in(path)
+          class_name = SourceVisitor.class_name_in(path)
           method_names(path).map { |method_name| class_name ? "#{class_name}##{method_name}" : method_name }
         end.uniq.sort
       end
@@ -408,7 +409,7 @@ module RailsDependencyPruner
       end
 
       def mailbox_classes
-        class_files("app/mailboxes").filter_map { |path| class_name_in(path) }.uniq.sort
+        class_files("app/mailboxes").filter_map { |path| SourceVisitor.class_name_in(path) }.uniq.sort
       end
 
       def external_integrations
@@ -445,14 +446,6 @@ module RailsDependencyPruner
         return [] unless root.directory?
 
         Pathname.glob(root.join("**/*.rb").to_s).select(&:file?).sort
-      end
-
-      def class_name_in(path)
-        path.readlines.each do |line|
-          match = line.match(/^\s*class\s+([A-Z][A-Za-z0-9_:]*)/)
-          return match[1] if match
-        end
-        nil
       end
 
       def method_names(path)

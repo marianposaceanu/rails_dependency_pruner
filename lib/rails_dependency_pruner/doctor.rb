@@ -6,7 +6,10 @@ require "yaml"
 
 require "prism"
 
+require_relative "source_visitor"
 require_relative "gem_policy_registry"
+require_relative "source_digest"
+require_relative "static/rake_task_visitor"
 require_relative "static/dynamic_constant_visitor"
 require_relative "static/require_visitor"
 
@@ -354,7 +357,7 @@ module RailsDependencyPruner
           { "name" => path.basename.to_s, "path" => path.relative_path_from(app_root).to_s }
         end
         classes = grep_ruby(/<\s*Rails::Engine\b/).map do |match|
-          match.merge("class" => class_name_near(match.fetch("path"), match.fetch("line")))
+          match.merge("class" => SourceVisitor.class_name_in(app_root.join(match.fetch("path")), line: match.fetch("line")))
         end
         { "directories" => dirs, "classes" => classes }
       end
@@ -423,7 +426,7 @@ module RailsDependencyPruner
       end
 
       def rake_tasks
-        tasks = rake_task_files.flat_map { |path| rake_tasks_in(path) }
+        tasks = rake_task_files.flat_map { |path| Static::RakeTaskVisitor.tasks_in(path, relative_to: app_root) }
         {
           "files" => rake_task_files.map { |path| path.relative_path_from(app_root).to_s },
           "tasks" => tasks.uniq { |task| task.fetch("name") }.sort_by { |task| task.fetch("name") },
@@ -433,7 +436,7 @@ module RailsDependencyPruner
       def active_storage
         declarations = grep_ruby(/\b(has_one_attached|has_many_attached)\b/).map do |match|
           match.merge(
-            "class" => class_name_near(match.fetch("path"), match.fetch("line")),
+            "class" => SourceVisitor.class_name_in(app_root.join(match.fetch("path")), line: match.fetch("line")),
             "kind" => match.fetch("source")[/\b(has_one_attached|has_many_attached)\b/, 1],
             "name" => match.fetch("source")[/\bhas_(?:one|many)_attached\s+[:"']?([A-Za-z0-9_]+)/, 1],
           ).compact
@@ -449,7 +452,7 @@ module RailsDependencyPruner
       def action_text
         declarations = grep_ruby(/\bhas_rich_text\b/).map do |match|
           match.merge(
-            "class" => class_name_near(match.fetch("path"), match.fetch("line")),
+            "class" => SourceVisitor.class_name_in(app_root.join(match.fetch("path")), line: match.fetch("line")),
             "name" => match.fetch("source")[/\bhas_rich_text\s+[:"']?([A-Za-z0-9_]+)/, 1],
           ).compact
         end
@@ -959,7 +962,7 @@ module RailsDependencyPruner
       def rake_task_files
         @rake_task_files ||= (
           [app_root.join("Rakefile")] +
-            Pathname.glob(app_root.join("lib/tasks/**/*.rake").to_s)
+            component_roots.flat_map { |root| root.glob("lib/tasks/**/*.rake") }
         ).select(&:file?).uniq.sort
       end
 
@@ -978,55 +981,15 @@ module RailsDependencyPruner
         end
       end
 
-      def rake_tasks_in(path)
-        relative = path.relative_path_from(app_root).to_s
-        namespace_stack = []
-        depth = 0
-
-        path.readlines.filter_map.with_index(1) do |line, line_number|
-          source = line.strip
-          namespace = rake_namespace_name(source)
-          namespace_stack << { "name" => namespace, "depth" => depth } if namespace
-
-          task_name = rake_task_name(source)
-          task = if task_name
-            full_name = task_name.include?(":") || namespace_stack.empty? ? task_name : "#{namespace_stack.map { |entry| entry.fetch("name") }.join(":")}:#{task_name}"
-            {
-              "name" => full_name,
-              "path" => relative,
-              "line" => line_number,
-              "source" => source,
-            }
-          end
-
-          depth = rake_depth_after(source, depth)
-          namespace_stack.pop while namespace_stack.any? && namespace_stack.last.fetch("depth") >= depth
-          task
-        end
-      end
-
-      def rake_namespace_name(source)
-        match = source.match(/\A\s*namespace\s+(?::([A-Za-z0-9_]+)|["']([^"']+)["'])/)
-        match && (match[1] || match[2])
-      end
-
-      def rake_task_name(source)
-        match = source.match(/\A\s*task\s+(?::([A-Za-z0-9_]+)|["']([^"']+)["']|([A-Za-z0-9_]+)\s*:)/)
-        match && (match[1] || match[2] || match[3])
-      end
-
-      def rake_depth_after(source, depth)
-        next_depth = depth + source.scan(/\bdo\b/).length
-        next_depth -= 1 if source.match?(/\Aend\b/)
-        [next_depth, 0].max
+      def component_roots
+        @component_roots ||= [app_root, *SourceDigest.local_component_roots(app_root)]
       end
 
       def class_inventory(root, pattern)
-        root_path = app_root.join(root)
-        files = root_path.directory? ? Pathname.glob(root_path.join("**/*.rb").to_s).select(&:file?).sort : []
+        files = component_roots.flat_map { |component| component.glob("#{root}/**/*.rb") }.select(&:file?).sort
         {
           "files" => files.map { |path| path.relative_path_from(app_root).to_s },
-          "classes" => files.filter_map { |path| class_name_in(path) }.uniq.sort,
+          "classes" => files.filter_map { |path| SourceVisitor.class_name_in(path) }.uniq.sort,
           "matches" => files.flat_map { |path| grep_file(path, pattern) },
         }
       end
@@ -1065,24 +1028,7 @@ module RailsDependencyPruner
         path.start_with?("/") ? path : "/#{path}"
       end
 
-      def class_name_near(relative_path, line)
-        path = app_root.join(relative_path)
-        return unless path.file?
 
-        path.readlines.first(line).reverse_each do |source|
-          match = source.match(/^\s*class\s+([A-Z][A-Za-z0-9_:]*)/)
-          return match[1] if match
-        end
-        nil
-      end
-
-      def class_name_in(path)
-        path.readlines.each do |line|
-          match = line.match(/^\s*class\s+([A-Z][A-Za-z0-9_:]*)/)
-          return match[1] if match
-        end
-        nil
-      end
 
       def gem_names
         @gem_names ||= (gemfile_gems + lockfile_gems).uniq.sort

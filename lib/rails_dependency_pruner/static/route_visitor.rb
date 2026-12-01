@@ -40,7 +40,7 @@ module RailsDependencyPruner
 
       private
         def route_file?
-          @relative_path == "config/routes.rb"
+          @relative_path.match?(%r{(?:\A|/)config/routes(?:\.rb|/.*\.rb)\z})
         end
 
         def record_route_match(node)

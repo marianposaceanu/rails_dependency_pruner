@@ -7,6 +7,7 @@ require_relative "source_digest"
 module RailsDependencyPruner
   class Fingerprint
     MATERIAL_PATHS = %w[
+      Rakefile
       Gemfile
       Gemfile.lock
       .bundle/config
@@ -21,8 +22,9 @@ module RailsDependencyPruner
       config/routes/**/*.rb
       app/**/*.rb
       lib/**/*.rb
-      engines/*/app/**/*.rb
-      engines/*/config/**/*.rb
+      app/views/**/*
+      lib/tasks/**/*.rake
+      config/{cable,database,queue,storage}.yml
     ].freeze
 
     attr_reader :app_root, :coverage_manifest, :runtime_evidence_paths
@@ -33,13 +35,17 @@ module RailsDependencyPruner
       @runtime_evidence_paths = runtime_evidence_paths.map(&:to_s).sort
     end
 
+    def source_manifest_sha256
+      SourceDigest.for_paths(material_files, root: app_root)
+    end
+
     def to_h
       {
         "profile_id" => nil,
         "gemfile_sha256" => file_digest("Gemfile"),
         "gemfile_lock_sha256" => file_digest("Gemfile.lock"),
         "bundler_config_sha256" => file_digest(".bundle/config"),
-        "source_manifest_sha256" => SourceDigest.for_paths(material_files, root: app_root),
+        "source_manifest_sha256" => source_manifest_sha256,
         "coverage_manifest_sha256" => coverage_manifest&.digest,
         "runtime_evidence_sha256" => runtime_evidence_digest,
         "routes_sha256" => SourceDigest.for_paths(routes_files, root: app_root),
@@ -62,7 +68,9 @@ module RailsDependencyPruner
       def material_files
         @material_files ||= (
           MATERIAL_PATHS.map { |path| app_root.join(path) } +
-            MATERIAL_GLOBS.flat_map { |pattern| Pathname.glob(app_root.join(pattern).to_s) }
+            [app_root, *SourceDigest.local_component_roots(app_root)].flat_map do |root|
+              MATERIAL_GLOBS.flat_map { |pattern| root.glob(pattern) }
+            end
         ).uniq.select(&:file?).reject { |path| ignored_path?(path) }.sort
       end
 

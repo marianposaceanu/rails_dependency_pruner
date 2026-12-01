@@ -10,6 +10,13 @@ module RailsDependencyPruner
 
     module_function
 
+    def local_component_roots(app_root)
+      root = Pathname.new(app_root)
+      engines = root.glob("engines/*").select(&:directory?)
+      local_gems = root.glob("vendor/*/*.gemspec").map(&:dirname)
+      (engines + local_gems).uniq.sort
+    end
+
     def file(path)
       pathname = Pathname.new(path)
       return unless pathname.file?
