@@ -72,6 +72,21 @@ def serve(profile, arm)
         before_worker_fork { PreforkModels.before_worker_fork("/evidence") }
       end
     PUMA
+  elsif arm.start_with?("warm-") && arm != "warm-control"
+    config = "tmp/warm-worker-puma.rb"
+    env["PRUNER_WARM_WORKER_MODE"] = arm.delete_prefix("warm-")
+    env["PRUNER_FIDDLE_PATHS"] = Gem::Specification.find_by_name("fiddle").full_require_paths.join(File::PATH_SEPARATOR)
+    File.write("tmp/warm-worker.ru", <<~'RACK')
+      use WarmWorkerMemory::Middleware
+      run Rack::Builder.parse_file(File.expand_path("config.ru"))
+    RACK
+    File.write(config, <<~'PUMA')
+      original = File.expand_path("config/puma.rb")
+      instance_eval(File.read(original), original)
+      require "/probe/warm_worker_memory"
+      rackup File.expand_path("tmp/warm-worker.ru")
+      before_worker_boot { WarmWorkerMemory.start! }
+    PUMA
   elsif arm.start_with?("trace-")
     config = "tmp/worker-memory-puma.rb"
     env["PRUNER_WORKER_TRACE"] = arm
@@ -143,7 +158,7 @@ def observe(profile, arm, rounds)
   ruby_build = verified_ruby_build(environment, arm)
   ready_memory = process_memory(1, workers, vm_settings)
   tracing = arm.start_with?("trace-")
-  if tracing
+  if tracing || arm.start_with?("warm-")
     responses = [request(entries.first)]
     rounds.times { entries.each { |entry| responses << request(entry) } }
     traffic = {total_requests: responses.size, routes: response_signatures(responses)}
@@ -158,6 +173,30 @@ def observe(profile, arm, rounds)
       expected = %w[forked before_first first covered repeated]
       expected << "after_gc" if arm == "trace-retained"
       raise "Worker #{pid} missed a checkpoint; increase --rounds" if phases != expected
+    end
+  end
+  if arm.start_with?("warm-")
+    workers.each do |worker|
+      total = worker.dig("last_status", "requests_count")
+      raise "Worker received fewer than 2048 requests; increase --rounds" if total < 2048
+      next if arm == "warm-control"
+
+      pid = worker.fetch("pid")
+      samples = File.readlines("#{EVIDENCE}/worker-#{pid}.jsonl").map { |line| JSON.parse(line) }
+      natural = %w[warm-memory warm-notifications].include?(arm)
+      phases = natural ? ["natural"] : %w[before_gc after_gc]
+      expected = [32, 512, 2048].product(phases)
+      actual = samples.map { |sample| sample.values_at("requests", "phase") }
+      raise "Missing warm worker checkpoint" if actual != expected
+      if %w[warm-notifications warm-cohorts].include?(arm)
+        raise "Missing Rails activity" if samples.any? { |sample| sample.fetch("activity").empty? }
+      end
+      if arm.include?("retained")
+        start = arm == "warm-retained" ? 32 : 512
+        [start, 2048].each do |count|
+          raise "Missing private heap at #{count}" unless File.size?("#{EVIDENCE}/worker-#{pid}-#{count}-heap.jsonl")
+        end
+      end
     end
   end
   raise "Server processes changed during the workload" if cgroup_pids(CGROUP) != server_pids

@@ -99,7 +99,7 @@ def main():
     parser.add_argument("rehearsal", type=Path, help="directory produced by script/verify_app_release")
     parser.add_argument("--output", required=True, type=Path, help="a fresh directory for private evidence")
     parser.add_argument("--runs", type=positive, default=3, help="fresh boots per configuration (default 3)")
-    parser.add_argument("--rounds", type=positive, default=12, help="timed rotations per client (default 12)")
+    parser.add_argument("--rounds", type=positive, help="rotations per client (default 12, or about 5120 sequential requests for --warm-workers)")
     parser.add_argument("--observer-image", help="local Ruby 4 image for the HTTP clients when comparing server images")
     parser.add_argument("--replace-worker", action="store_true",
                         help="replace one warm worker during a second window of --rounds rotations per client")
@@ -109,9 +109,11 @@ def main():
     variants.add_argument("--trace-workers", choices=["memory", "retained"],
                           help="diagnose one approved release with sequential HTTP rotations; retained also writes private heaps")
     variants.add_argument("--prefork-models", type=Path, help="compare lazy loading, class loading and attribute method generation for a private JSON list of model names during worker replacement")
+    variants.add_argument("--warm-workers", choices=["control", "memory", "gc", "notifications", "cohorts", "retained", "late-retained"],
+                          help="replay reviewed routes sequentially; sample warmed workers at 32, 512 and 2048 requests. Retained modes write private heap dumps.")
     args = parser.parse_args()
     release = args.rehearsal.resolve()
-    if args.replace_worker and (args.trace_workers or args.prefork_warmup):
+    if args.replace_worker and (args.trace_workers or args.prefork_warmup or args.warm_workers):
         parser.error("--replace-worker supports an approved rehearsal or a comparison of approved rehearsals")
     approved_arm = "replace-worker" if args.replace_worker else "production"
     configurations = {"production": (release, approved_arm)}
@@ -123,6 +125,9 @@ def main():
     elif args.compare_rehearsal:
         candidate = args.compare_rehearsal.resolve()
         configurations = {"reference": (release, approved_arm), "candidate": (candidate, approved_arm)}
+    elif args.warm_workers:
+        arm = "warm-" + args.warm_workers
+        configurations = {arm: (release, arm)}
     elif args.trace_workers:
         arm = "trace-" + args.trace_workers
         configurations = {arm: (release, arm)}
@@ -135,6 +140,20 @@ def main():
         metadata = {source: rehearsal_metadata(source) for source in releases}
     except (OSError, KeyError, ValueError) as error:
         parser.error(str(error))
+    if args.warm_workers:
+        try:
+            coverage = json.loads((release / "application/tmp/coverage.json").read_text())
+            paths = coverage["requests"]["paths"]
+            if not isinstance(paths, list) or not paths:
+                raise ValueError("--warm-workers needs a nonempty list of reviewed requests")
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            parser.error(str(error))
+        if args.rounds is None:
+            args.rounds = (5120 + len(paths) - 1) // len(paths)
+        if 1 + args.rounds * len(paths) < 4096:
+            parser.error("two workers each need 2048 requests; increase --rounds")
+    elif args.rounds is None:
+        args.rounds = 12
     observer_image = args.observer_image or metadata[release]["image"]
 
     output = args.output.resolve()
@@ -171,6 +190,8 @@ def main():
         report["comparison_profile_id"] = metadata[candidate]["profile_id"]
     if args.replace_worker or args.prefork_models:
         report["replace_worker"] = True
+    if args.warm_workers:
+        report["warm_workers"] = args.warm_workers
     if args.trace_workers:
         report["worker_trace"] = args.trace_workers
     (output / "cluster-report.json").write_text(json.dumps(report, indent=2) + "\n")
