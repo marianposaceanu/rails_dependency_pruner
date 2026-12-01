@@ -71,7 +71,7 @@ Six fresh pairs alternated the stock and combined images. After the same complet
 
 On the combined image, the cold lookup increased the loaded lexer file count from six to 237 in all six processes. Prism's Ruby library loaded only at the subsequent parser call. Once both cold features ran, the median paired RSS difference was **0.11 MiB higher** on the candidate. A long-lived worker that eventually serves many languages or runs source analysis can spend most of its life near stock memory. Size a production canary for that behavior and its first-use latency. To roll back the dependency changes, redeploy the stock image and restart its workers. [Production readiness](../production-readiness.md)
 
-The next candidate is the named cold-language lookup. Test whether it can load a single lexer and its prerequisites while keeping full-catalogue behavior for language guessing, enumeration and plugins. The acceptance test would repeat the 234 lexer demos, then measure mixed-language traffic in long-lived Puma workers and during worker replacement. [Stock lookup and registry](https://github.com/rouge-ruby/rouge/blob/v5.1.0/lib/rouge/lexer.rb)
+One candidate for the syntax highlighter is to load a single named cold lexer and its prerequisites while keeping full-catalogue behavior for language guessing, enumeration and plugins. The Rails follow-up kept the highlighter fixed and measured Active Record's schema helpers through worker replacement. [Stock lookup and registry](https://github.com/rouge-ruby/rouge/blob/v5.1.0/lib/rouge/lexer.rb) · [Rails-only follow-up](rails-worker-replacement.md)
 
 ## Reproduce the comparison
 
