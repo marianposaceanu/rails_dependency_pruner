@@ -23,6 +23,8 @@ Gem::Specification.new do |spec|
   spec.executables = ["rails-dependency-pruner"]
   spec.require_paths = ["lib"]
 
+  spec.add_development_dependency "bootsnap", "~> 1.26"
+
   spec.add_dependency "prism", "~> 1.0"
   spec.add_dependency "rails", ">= 8.0", "< 9.0"
 end

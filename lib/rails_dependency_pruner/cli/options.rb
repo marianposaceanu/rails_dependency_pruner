@@ -621,6 +621,9 @@ module RailsDependencyPruner
       private
         def boot_transform_options(parser, options)
           parser.on("--disable-eager-load", "Add an extreme boot setting to disable eager load") { options[:disable_eager_load] = true }
+          parser.on("--precompiled-iseq", "Read Ruby bytecode prebuilt with Bootsnap in vendor/pruner-cache") do
+            options[:precompiled_iseq] = true
+          end
           parser.on("--warm-router", "Prepare the retained Rails route matcher before readiness") { options[:warm_router] = true }
           parser.on("--cache-static-paths", "Reuse static-file path strings for reviewed GET and HEAD routes") { options[:cache_static_paths] = true }
           parser.on("--warm-active-record", "Resolve retained ActiveRecord::Base at boot when eager loading is disabled") do

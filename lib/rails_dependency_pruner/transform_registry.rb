@@ -62,6 +62,17 @@ module RailsDependencyPruner
     LAZY_GEM_POLICIES = GEM_POLICIES.to_h.freeze
 
     STATIC_DEFINITIONS = {
+      "precompiled_iseq" => {
+        "kind" => "code_cache", "risk" => "medium",
+        "description" => "Load matching prebuilt Ruby instruction sequences through Bootsnap",
+        "source" => "extreme_boot.precompiled_iseq",
+        "expected_memory_effect" => "Avoid source compilation on cache hits; measure RSS after requests",
+        "required_static_evidence" => ["deployment bundle locks Bootsnap", "read-only cache from the deployment build"],
+        "required_runtime_evidence" => ["Rails boot and request measurements"], "required_coverage" => ["requests"],
+        "allowed_phases" => %w[boot request job], "disallowed_events" => ["unexpected load events"],
+        "rollback" => "Restart with the disable switch",
+        "production_rule" => "Use a trusted cache built at the release paths with the deployed Ruby and bundle",
+      },
       "warm_router" => {
         "kind" => "routes", "risk" => "low",
         "description" => "Initialize the Rails route matcher after application initialization",
@@ -212,6 +223,7 @@ module RailsDependencyPruner
           )
         end
 
+        transforms << static_transform("precompiled_iseq") if extreme_boot["precompiled_iseq"] == true
         transforms << static_transform("warm_router") if extreme_boot["warm_router"] == true
         transforms << static_transform("cache_static_paths") if Array(extreme_boot["static_file_paths"]).any?
         transforms << static_transform("disable_eager_load") if extreme_boot["disable_eager_load"] == true

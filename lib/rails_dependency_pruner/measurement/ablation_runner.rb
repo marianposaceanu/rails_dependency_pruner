@@ -109,6 +109,7 @@ module RailsDependencyPruner
             ),
           ]
 
+          add_generated(definitions, "precompiled_iseq_only", "Load prebuilt Ruby bytecode.", ["precompiled_iseq"]) if source_transform_ids.include?("precompiled_iseq")
           add_generated(definitions, "warm_router_only", "Prepare the Rails route matcher.", ["warm_router"]) if source_transform_ids.include?("warm_router")
           add_generated(definitions, "static_paths_only", "Reuse reviewed static filenames.", ["cache_static_paths"]) if source_transform_ids.include?("cache_static_paths")
           add_generated(definitions, "skip_test_railtie_only", "Skip rails/test_unit/railtie during early boot.", ["skip_railtie:rails/test_unit/railtie"])
@@ -204,8 +205,8 @@ module RailsDependencyPruner
         def apply_transform_ids(payload, transform_ids)
           transform_ids.each do |transform_id|
             case transform_id
-            when "warm_router"
-              payload.fetch("extreme_boot")["warm_router"] = true
+            when "warm_router", "precompiled_iseq"
+              payload.fetch("extreme_boot")[transform_id] = true
             when "cache_static_paths"
               payload.fetch("extreme_boot")["static_file_paths"] = source_profile.payload.dig("extreme_boot", "static_file_paths")
             when "disable_eager_load"

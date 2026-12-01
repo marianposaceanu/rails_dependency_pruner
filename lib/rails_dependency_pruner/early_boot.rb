@@ -115,6 +115,11 @@ module RailsDependencyPruner
       configured = configure_profile(profile_path, mode, expected_profile_id)
       return false unless configured
 
+      if blocking? && @precompiled_iseq
+        require_relative "precompiled_iseq"
+        PrecompiledIseq.install!(@app_root)
+      end
+
       @max_event_samples = Integer(ENV.fetch("RAILS_DEPENDENCY_PRUNER_MAX_EVENT_SAMPLES", "1024"), 10)
       raise ArgumentError, "MAX_EVENT_SAMPLES must be nonnegative" if @max_event_samples.negative?
       @initial_pid = Process.pid
@@ -177,6 +182,7 @@ module RailsDependencyPruner
       @loading_lazy_require_paths = Set.new
       @loaded_lazy_require_paths = Set.new
       @disable_eager_load = payload.dig("extreme_boot", "disable_eager_load") == true
+      @precompiled_iseq = payload.dig("extreme_boot", "precompiled_iseq") == true
       @warm_router = payload.dig("extreme_boot", "warm_router") == true
       @static_file_paths = Array(payload.dig("extreme_boot", "static_file_paths"))
       @warm_active_record = payload.dig("extreme_boot", "warm_active_record") == true

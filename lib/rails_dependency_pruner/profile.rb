@@ -70,6 +70,10 @@ module RailsDependencyPruner
       )
       boot_plan_payload = boot_plan&.to_h || {}
       extreme_boot_payload = normalize_extreme_boot(extreme_boot)
+      if extreme_boot_payload["precompiled_iseq"]
+        require_relative "precompiled_iseq"
+        PrecompiledIseq.validate_app!(context.app_root)
+      end
       tunes_requests = extreme_boot_payload["warm_router"] || extreme_boot_payload["cache_static_paths"]
       retains_action_pack = Array(boot_plan_payload["required_frameworks"]).include?("actionpack")
       if tunes_requests && !retains_action_pack
@@ -182,6 +186,7 @@ module RailsDependencyPruner
         "lazy_gems" => lazy_gems,
         "config_namespace_stubs" => skip_railties.filter_map { |railtie| EXTREME_CONFIG_NAMESPACES[railtie] }.uniq.sort,
       }
+      settings["precompiled_iseq"] = true if extreme_boot[:precompiled_iseq] || extreme_boot["precompiled_iseq"]
       settings["cache_static_paths"] = true if extreme_boot[:cache_static_paths] || extreme_boot["cache_static_paths"]
       settings["warm_router"] = true if extreme_boot[:warm_router] || extreme_boot["warm_router"]
       settings["warm_active_record"] = true if extreme_boot[:warm_active_record] || extreme_boot["warm_active_record"]
