@@ -10,7 +10,7 @@ Find out how much memory your Rails app can save by loading less code at boot, a
 
 **Start with a small live canary after your app passes its own rehearsal.** The released v0.5.0 profile served 35,913 synthetic HTTP requests in nine two-worker Puma clusters with zero unexpected events. On the longer runs, median peak server memory fell from **404.88 to 376.14 MiB** and warm p99 latency rose from **28.37 to 30.19 ms**. [Peak memory, latency and all nine comparisons](docs/research/production-puma-0.5.0.md)
 
-Before a wider rollout, check real traffic against your latency budget, exercise background queues and external deliveries, and measure memory while old and new workers overlap. Rehearse restoring ordinary Rails with `RAILS_DEPENDENCY_PRUNER_DISABLE=1` and a restart of every web and worker process. [Production checklist](docs/production-readiness.md) · [Canary and rollback](docs/rollout.md)
+v0.5.1 fixes first use of Action Mailbox and relative file loading. It passed a separate release rehearsal and a synthetic inbound message routed through Rails and disk-backed Active Storage. Before a wider rollout, exercise live traffic, background queues, external deliveries and overlapping workers. Rehearse restoring ordinary Rails with `RAILS_DEPENDENCY_PRUNER_DISABLE=1` and a restart of every web and worker process. [Patch checks](docs/research/action-mailbox-first-use.md) · [Production checklist](docs/production-readiness.md) · [Canary and rollback](docs/rollout.md)
 
 ## What did it save on a real app?
 
@@ -28,9 +28,9 @@ Five fresh processes per side used Ruby 4.0.10, Rails 8.1.4.1 and the same GC se
 
 ## Can it run in 100 MB?
 
-**A custom image finished the rehearsed workload at 98.72 MB (94.14 MiB) per process. A busy Puma worker exceeded 100 MB.** Here 100 MB means 100,000,000 bytes. All five single-process runs finished under that budget after 83 requests, two jobs, tasks and a full GC. The released profile with stock dependencies and the same allocator, heap and YJIT settings used **112.96 MiB**. [Full workload and five samples](docs/research/on-demand-lexers-and-parsers.md) · [Ruby and allocator settings](docs/research/100mb-rss.md)
+**The best tested custom image finished the single-process workload at 98.03 MB (93.49 MiB). A busy Puma worker still exceeded 100 MB.** Here 100 MB means 100,000,000 bytes. We measured RSS after 83 requests, two jobs, tasks and a full GC. The released profile with stock dependencies and the same allocator, heap and YJIT settings used **112.96 MiB**. [Rails-only follow-up](docs/research/rails-worker-replacement.md) · [Ruby and allocator settings](docs/research/100mb-rss.md)
 
-The custom image loads a small set of syntax lexers at boot and defers three Rails features that use the Prism parser. Across **82,440 checked HTTP requests**, the largest Puma process after traffic fell from **122.69 to 104.40 MiB**. A first Python highlight took **53.53 ms** and loaded the full lexer catalogue. After the Ruby template parser also ran, the process reached **113.36 MiB**. Use these numbers when sizing workers that may serve cold features. [Puma and cold-feature measurements](docs/research/on-demand-lexers-and-parsers.md#how-much-does-a-running-puma-worker-use) · [What the workers retained](docs/research/worker-memory-ownership.md)
+The earlier custom image reached **94.14 MiB** by loading fewer syntax lexers and deferring three Rails features that use Prism. Loading the full lexer catalogue and the Ruby template parser brought that process back to **113.36 MiB**. The follow-up changed only Active Record's SQLite adapter and shared adapter helpers. Across **82,440 checked HTTP requests** with worker replacement, the largest process went from **103.78 to 103.17 MiB**. [Cold-feature costs](docs/research/on-demand-lexers-and-parsers.md#what-happens-on-the-first-cold-request) · [Worker replacement measurements](docs/research/rails-worker-replacement.md#what-happens-when-puma-replaces-a-worker)
 
 ## How it works
 
@@ -136,11 +136,11 @@ require "rails/test_unit/railtie"
 **Defer a supported Ruby require**
 
 ```text
-Boot              require action_mailbox/mail_ext --> defer
-Mail.from_source  load the extension once ---------> parse the message
+Boot              load Mail --> defer Rails' inbound-mail extensions
+First mail use    load the extensions once --> parse or compare addresses
 ```
 
-`--lazy-requires action_mailbox/mail_ext` delays Action Mailbox's extension to the Mail library until a supported mail operation needs it. Exercise inbound mail to measure the cost on first use. [Supported loader](lib/rails_dependency_pruner/early_boot.rb)
+`--lazy-requires action_mailbox/mail_ext` delays Action Mailbox's extensions until a supported operation such as `Mail.from_source` or address comparison. v0.5.1 supports either boot order and records one load when threads first use an extension together. [Load-order regression and checks](docs/research/action-mailbox-first-use.md)
 
 **Load a gem on first use of its constant**
 
@@ -264,6 +264,47 @@ The method builds names such as `items/_card`. In a traced workload, 468 calls u
 
 </details>
 
+<details>
+<summary>Load Active Record's SQLite schema helpers on first use</summary>
+
+```text
+Open SQLite connection --> register autoloads
+Read or update records --> use the normal query code
+Change a table         --> load schema creation and table definitions
+Dump schema or EXPLAIN --> load the dumper or query-plan formatter
+```
+
+In the Rails 8.1.4.1 experimental image, seven helper files stayed unloaded through the reviewed workload. This saved a median **0.54 MiB** per process across six paired runs. The first schema dump took **15.90 ms**, up from **14.90 ms**. [Patch and compatibility](docs/research/active-record-ddl-loading.md) · [Whole-app results](docs/research/rails-worker-replacement.md)
+
+</details>
+
+<details>
+<summary>Share selected Active Record model code across Puma workers</summary>
+
+```text
+Master     load two reviewed models --> optionally generate attribute methods
+                                    --> disconnect database pools --> fork
+Workers    inherit the loaded code  --> open their own database connections
+```
+
+In nine fresh Puma clusters, loading the two classes before fork reduced median peak server memory from **173.08 to 170.95 MiB**. Also generating their 343 attribute methods lowered the surviving worker's private dirty memory from **46.20 to 43.86 MiB** relative to lazy loading. The largest process still used approximately **104 MiB** in all three configurations. [Memory, latency and how to repeat the comparison](docs/research/rails-worker-replacement.md#does-generating-model-methods-before-fork-help)
+
+</details>
+
+<details>
+<summary>Two smaller Rails loading experiments</summary>
+
+```text
+Date helpers        format a duration --> keep selector unloaded
+                    build date inputs --> load DateTimeSelector
+Routing diagnostics normal requests --> keep routing inspector unloaded
+                    inspect routes  --> load inspector and formatters
+```
+
+Each change saved about 0.1 MiB of Ruby object storage before first use. RSS moved in both directions across runs. [Action View and routing results](docs/research/view-and-inspector-loading.md)
+
+</details>
+
 ## Try it on your app
 
 ### 1. Install and inspect
@@ -271,7 +312,7 @@ The method builds names such as `items/_card`. In a traced workload, 468 calls u
 Pin the release in your Gemfile, run `bundle install`, and commit the lockfile.
 
 ```ruby
-gem "rails_dependency_pruner", github: "marianposaceanu/rails_dependency_pruner", tag: "v0.5.0"
+gem "rails_dependency_pruner", github: "marianposaceanu/rails_dependency_pruner", tag: "v0.5.1"
 ```
 
 From an isolated copy of the app with its own database, inspect the detected frameworks and generate a coverage manifest.
