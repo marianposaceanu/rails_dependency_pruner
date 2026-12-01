@@ -5,6 +5,8 @@ Each experiment names its control, Ruby and Rails versions, workload and sample 
 | Question | Where to start |
 | --- | --- |
 | Is v0.5.0 ready for a production canary? | [Peak server memory, latency and outstanding live checks](production-puma-0.5.0.md) |
+| Can this Rails process fit in 100 MB? | [Five server configurations, the RSS gap and the throughput cost](100mb-rss.md) |
+| Does compiling an isolated Rails method with Spinel save memory? | [Rails behavior checks, native calls and 12 paired RSS measurements](spinel-template-path.md) |
 | Can preparing the Ruby heap before Puma forks save more memory? | [Pre-fork warmup, private dirty pages and p99](production-puma-0.5.0.md#preparing-the-master-before-fork) |
 | Did Ruby apply the requested GC settings? | [Validated ratio bounds and how to see startup diagnostics](ruby-heap-settings.md) |
 | Can unused Rails engines be omitted safely? | [Six public boot configurations, generated railties and a route-loss counterexample](optional-railties.md) |

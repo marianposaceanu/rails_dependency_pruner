@@ -8,6 +8,8 @@ CRuby 4.0.10 accepted the release rehearsal's heap growth factor of `1.1`. It ig
 | `0.10` | `0.18` | Both accepted. |
 | `0.03` | `0.08` | Both accepted. |
 
+With YJIT on and the same growth factor of 1.1, the valid 0.10 minimum and 0.18 goal brought median RSS from 147.00 to 140.34 MiB on the approved profile. GC time through the final full collection rose from 116.74 to 150.60 ms. Each setting had five fresh profiled processes. [Matched workload and all five configurations](100mb-rss.md#what-saved-memory)
+
 Run the target interpreter with warnings enabled to see what it accepted. A profile fingerprint records the environment strings supplied at startup. The interpreter makes its own decision about those values.
 
 ```sh
