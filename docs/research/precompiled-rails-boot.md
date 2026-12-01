@@ -4,7 +4,7 @@
 
 ## Reproduce the deployment setup
 
-For an app that does not configure Bootsnap, add `gem "bootsnap", require: false` to the production bundle and commit the resolved lockfile. In the release image, after installing the bundle and copying the application to its final path, run:
+For an app that does not configure Bootsnap, add `gem "bootsnap", require: false` to the production bundle and commit the resolved lockfile. In the release image, after installing the bundle and copying the application to its final path, build the cache.
 
 ```sh
 bundle exec bootsnap --cache-dir vendor/pruner-cache precompile \
@@ -43,6 +43,8 @@ Six adjacent on/off pairs alternated order on Linux arm64 with CRuby 4.0.10, Rai
 Initialization improved in all six pairs by 145–196 ms. The cache added 38.13 MiB of file contents (4,898 files, including one diagnostic file) and took 1.84 s to prepare on this machine. Fewer allocations during initialization did not translate into lower retained memory or faster steady traffic in this run.
 
 A separate instrumented Rails boot recorded 1,781 hits and 13 misses. Changing a precompiled fixture and adding a new source file produced one stale entry and one miss. Both returned the updated source values. File lists and SHA-256 contents of the prebuilt cache matched before and after the runs. Instrumentation was off for the timing comparison. [Bootsnap instrumentation](https://github.com/rails/bootsnap/blob/v1.26.2/README.md#instrumentation)
+
+A separate v0.4.0 approval rehearsal compared the entire optimized profile with ordinary Rails in the same deployment bundle. Across five processes per arm the full workload saved 14.13 MiB after full GC, 532,066 allocations and 46.49 ms of GC time. All reviewed requests, jobs, tasks, rollout and restart rollback passed. [Release rehearsal method](../real-app-benchmark.md)
 
 ## Per-process samples
 

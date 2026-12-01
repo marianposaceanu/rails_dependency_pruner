@@ -45,7 +45,7 @@ The coverage manifest describes the behavior you expect to preserve. Runtime evi
 Pin the release in your Gemfile, run `bundle install`, and commit the lockfile.
 
 ```ruby
-gem "rails_dependency_pruner", github: "marianposaceanu/rails_dependency_pruner", tag: "v0.3.0"
+gem "rails_dependency_pruner", github: "marianposaceanu/rails_dependency_pruner", tag: "v0.4.0"
 ```
 
 From an isolated copy of the app with its own database, inspect the detected frameworks and generate a coverage manifest.
