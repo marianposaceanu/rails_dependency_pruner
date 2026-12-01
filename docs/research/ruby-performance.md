@@ -4,6 +4,8 @@
 
 These experiments used v0.2.1, CRuby 4.0.10, Rails 8.1.4.1 and the same isolated workload as the release rehearsal. The control in the tables below already uses the approved profile, YJIT and the tuned GC settings. The changes were diagnostic experiments outside the release profile. The release rehearsal separately compares ordinary Rails with the approved profile across requests, jobs and tasks. [Release benchmark](../real-app-benchmark.md)
 
+The release series tested these ideas in pinned profiles. [Router warmup and static filenames](reviewed-request-paths.md) · [Prebuilt code cache](precompiled-rails-boot.md) · [Current release rehearsal](release-0.5.0.md)
+
 ## 1. Find the cold work, then decide when to do it
 
 In three fresh Linux arm64 boots per variant, ordinary Rails allocated 1,451 objects on the first request. The approved profile allocated 6,188, loaded two additional Active Support files and triggered zero GCs. Across the first eight different requests the approved profile loaded 87 files, versus three for ordinary Rails. Requiring the two Active Support files ahead of time improved median first-request latency by only 1.48 ms in a separate six-process comparison. An empty Rails executor cycle improved it by 1.29 ms.

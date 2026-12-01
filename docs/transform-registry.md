@@ -29,6 +29,9 @@ Framework and boot-plan transforms:
 
 Extreme boot transforms:
 
+- `warm_router` and `cache_static_paths` cover route matcher warmup and filename reuse. [Measured request costs](research/reviewed-request-paths.md)
+- `precompiled_iseq` reads trusted prebuilt instructions through Bootsnap. [Release cache setup](research/precompiled-rails-boot.md)
+- `noop_railties` registers named markers for reviewed engines already omitted by the plan. [Eligibility and behavior](research/optional-railties.md)
 - `disable_eager_load`
 - `skip_railtie:<path>`
 - `lazy_require:<path>`

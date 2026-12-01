@@ -244,3 +244,8 @@ high_risk_overrides:
 
 Expired or incomplete overrides do not count. Prefer reviewed workload coverage
 when the app can express the real contract.
+
+
+## Reviewed optional engines
+
+When requesting `plan --noop-railties`, set `optional_railties.review_required` to `false` and place the reviewed framework names in `optional_railties.unused`. The available names are `actioncable`, `actionmailbox` and `actiontext`. Use an empty list when the app has no reviewed omissions. The planner checks the choices against the actual boot plan and workload evidence. [Example and behavioral limits](research/optional-railties.md)
