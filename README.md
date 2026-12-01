@@ -36,7 +36,7 @@ The coverage manifest describes the behavior you expect to preserve. Runtime evi
 
 ## How each optimization works
 
-The v0.5.0 profile enabled the five options below together. Add the switches you want to measure to `rails-dependency-pruner plan`. Router warmup and filename reuse both require a plan that retains Action Pack. [Full release comparison](docs/research/release-0.5.0.md) · [ASCII diagram reference](https://asciidiagrams.github.io/)
+The first five options ran together in the v0.5.0 rehearsal. Add the switches you want to measure to `rails-dependency-pruner plan`. Router warmup and filename reuse both require a plan that retains Action Pack. [Full release comparison](docs/research/release-0.5.0.md) · [ASCII diagram reference](https://asciidiagrams.github.io/)
 
 ### Load application classes on first use
 
@@ -60,7 +60,7 @@ First use of Report         --> load Report using the prepared base class
 ### Build the route matcher before the first request
 
 ```text
-Default       draw routes --> ready --> first GET builds and uses matcher
+Lazy matcher  draw routes --> ready --> first GET builds and uses matcher
 Warm router   draw routes --> build matcher --> ready --> first GET uses it
 ```
 
@@ -87,6 +87,101 @@ At runtime    require a file --> check its read-only cache entry
 ```
 
 `--precompiled-iseq` uses the deployment bundle's Bootsnap cache on CRuby. At the app's final path, precompile its code and locked gems into `vendor/pruner-cache`. In a matched cache-on/off test, median Rails initialization fell from **826 to 657 ms** and RSS after traffic rose by **2.64 MiB**. [Build command, prerequisites and measurements](docs/research/precompiled-rails-boot.md)
+
+### Omit an unused framework from boot
+
+```text
+App or rails/all requires a framework's Railtie during boot
+  +-- retained by plan --> load Railtie --> register its Rails features
+  +-- omitted by plan --> skip require --> continue boot
+```
+
+A Railtie is how a framework registers initializers, middleware and tasks with Rails. The planner follows framework dependencies, so keeping Active Storage also keeps Active Record and Active Job. If recorded routes or middleware use a framework marked for removal, production verification rejects the plan. [Planner and runtime evidence](docs/runtime-and-planner.md)
+
+### Register a no-op Railtie for a reviewed omission
+
+```text
+Owner marks engine unused --> do the boot plan and workload evidence agree?
+                              +-- no  --> reject the plan
+                              +-- yes --> register marker at the boot require
+```
+
+`--noop-railties` can mark an existing omission of Action Cable, Action Mailbox or Action Text in Rails' registry. The empty Railtie contributes no engine initializers or routes. In a small app, the health check still passed after omission removed 13 routes. Replanning with ordinary Rails' runtime evidence rejected all three omissions. [Manifest example and route comparison](docs/research/optional-railties.md)
+
+<details>
+<summary>Explicit Railtie skips, deferred loads and gem-specific shims</summary>
+
+**Skip a named Railtie**
+
+```text
+require "rails/test_unit/railtie"
+  +-- profile skips it --> continue boot without its test tasks
+  +-- usual Rails boot --> register the test Railtie and its tasks
+```
+
+`--skip-railties PATHS` explicitly skips matching loads, including ones outside the app's normal boot declarations. Check the tasks and integrations supplied by each Railtie in the target environment. [Verification rules](docs/transform-registry.md)
+
+**Defer a supported Ruby require**
+
+```text
+Boot              require action_mailbox/mail_ext --> defer
+Mail.from_source  load the extension once ---------> parse the message
+```
+
+`--lazy-requires action_mailbox/mail_ext` delays Action Mailbox's extension to the Mail library until a supported mail operation needs it. Exercise inbound mail to measure the cost on first use. [Supported loader](lib/rails_dependency_pruner/early_boot.rb)
+
+**Load a gem on first use of its constant**
+
+```text
+Boot                     Bundler.require --> leave htmlentities unloaded
+First use of HTMLEntities --> Ruby autoload --> require "htmlentities"
+```
+
+`--lazy-gems htmlentities` uses a registered policy that connects the top-level constant to its gem. A process that never touches it can avoid loading it entirely. The first caller pays the load cost. [Lazy-gem policies and first-use coverage](docs/lazy-gems.md)
+
+**Leave request profiling disabled**
+
+```text
+Boot       defer rack-mini-profiler --> install small Rack::MiniProfiler shim
+Request    authorize_request ---------> return nil
+```
+
+`--lazy-gems rack-mini-profiler` is for deployments that intentionally disable profiling. The shim accepts the supported configuration and authorization calls, so those calls can run without loading the profiler. [Profiler shim policy](docs/lazy-gems.md#profile-shape)
+
+**Let Active Storage skip its Vips image analyzer**
+
+```text
+Active Storage checks Vips analyzer --> declines --> try next analyzer
+App uses Vips in an allowed phase  --> lazy-load ruby-vips
+```
+
+`--lazy-gems ruby-vips` changes which analyzer can handle an attachment. Check uploads, analysis and image variants when the app depends on them. [Analyzer behavior and required evidence](docs/active-storage-vips-analyzer.md)
+
+</details>
+
+<details>
+<summary>Profile-loading allocations and the Ruby heap settings used in the benchmark</summary>
+
+**Build one decision per require path**
+
+```text
+Earlier   ownership records --> array of owners per path --> scan each array
+v0.5.0    ownership records --> update one yes/no decision per path
+```
+
+During profile loading, the pruner decides which candidate paths to guard against unexpected loads. Recording the decision as each owner is read reduced temporary allocations from **246 to 5** in a 240-path comparison. This saving occurs once per boot. [Ownership lookup experiment](docs/research/object-lifetime-and-rss.md#a-smaller-object-graph-during-profile-loading)
+
+**Trade spare Ruby heap space for collection work**
+
+```text
+Tighter heap growth --> fewer spare slots
+                          +--> heap can stay smaller
+                          +--> slots can fill sooner --> more frequent GC
+```
+
+The rehearsal set Ruby's heap growth factor to 1.1 and its free-slot goal ratio to 0.18 in **both** variants. In an earlier tuning experiment, the profiled process used 6.51 MiB less RSS and ran six more collections than with the image defaults. [Heap settings and measurements](docs/research/ruby-performance.md#4-tune-gc-using-pool-pressure-and-a-memory-budget)
+
+</details>
 
 ## Try it on your app
 
@@ -127,8 +222,6 @@ bundle exec rails-dependency-pruner plan --app . \
 ```
 
 The plan is written to `config/rails_dependency_pruner_profile.json`. To inspect a decision, run `bundle exec rails-dependency-pruner explain ActiveStorage --profile config/rails_dependency_pruner_profile.json`.
-
-If you are reviewing optional Rails engines, `--noop-railties` can register empty Railties for Action Cable, Action Mailbox or Action Text when your manifest and the boot plan agree. Run the normal unpruned workload first. A healthy endpoint alone can miss disappearing routes. [Reviewed manifest example and six public Rails apps](docs/research/optional-railties.md)
 
 ### 3. Measure the same requests with and without the profile
 
