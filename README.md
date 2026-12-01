@@ -83,6 +83,8 @@ For an app that retains Action Pack, two optional `plan` flags address different
 - `--warm-router` builds the Rails route matcher when routes have been drawn. This moves work ahead of the first production request.
 - `--cache-static-paths` reuses filenames for reviewed GET and HEAD paths when Rails serves public files. It checks each path on disk every time. On one app the option saved about 20 allocations per warmed request. [Paired measurement and tradeoffs](docs/research/reviewed-request-paths.md)
 
+For faster CRuby startup, `--precompiled-iseq` reads bytecode prebuilt by Bootsnap in the release image. On this app it saved 170 ms of Rails initialization and added 2.64 MiB of RSS after traffic. [Build command and paired results](docs/research/precompiled-rails-boot.md)
+
 ### 3. Measure the same requests with and without the profile
 
 ```sh

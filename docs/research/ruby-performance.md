@@ -54,6 +54,8 @@ A release implementation would need an opt-in profile change and fresh approval.
 
 ## 2. Separate code that was parsed, loaded and executed
 
+The later release experiment measured the same app booting with and without a prebuilt Bootsnap cache. [Actual Rails boot and image costs](precompiled-rails-boot.md)
+
 A Prism scan tells the planner what a source file contains. A require trace tells it when a feature loaded. Ruby's one-shot line coverage records which lines executed after coverage started. A file can load at boot and do its expensive work much later, as the route matcher did. Collect boot, first request, warmed traffic and job coverage in separate diagnostic runs. Track first use by file or constant and combine it with static dependencies. Preserve dynamic dispatch, autoloads, registration side effects and unobserved workloads. Missing coverage alone cannot establish that a file is removable. [Ruby 4 Coverage](https://docs.ruby-lang.org/en/4.0/Coverage.html)
 
 Two precedents help decide what to borrow. *Stubbifier* used call graphs and an on-demand fallback for JavaScript, and measured distribution size. Its percentage does not predict Rails RSS. V8's preparser trades eager compilation against work on the first invocation. A Ruby gem can use these ideas to rank **whole-file** deferral or preloading candidates. Method-body rewriting would require preserving Ruby's class-body execution, reflection and VM semantics. [Stubbifier paper](https://arxiv.org/abs/2110.14162) · [V8's lazy parsing implementation](https://v8.dev/blog/preparser)
