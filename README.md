@@ -32,6 +32,8 @@ Five fresh processes per side used Ruby 4.0.10, Rails 8.1.4.1 and the same GC se
 
 The earlier custom image reached **94.14 MiB** by loading fewer syntax lexers and deferring three Rails features that use Prism. Loading the full lexer catalogue and the Ruby template parser brought that process back to **113.36 MiB**. The follow-up changed only Active Record's SQLite adapter and shared adapter helpers. Across **82,440 checked HTTP requests** with worker replacement, the largest process went from **103.78 to 103.17 MiB**. [Cold-feature costs](docs/research/on-demand-lexers-and-parsers.md#what-happens-on-the-first-cold-request) · [Worker replacement measurements](docs/research/rails-worker-replacement.md#what-happens-when-puma-replaces-a-worker)
 
+Repeating the same eight requests grew median worker RSS from **93.14 MiB at response 32 to 101.64 MiB at response 2,048**. Did Rails keep the records or HTML buffers? In a separate replay, GC collected all **512 sampled records and 512 sampled render buffers** by response 512. Each worker's compiled templates and the data reachable exclusively through them occupied about **23 KiB**. [What stayed in memory across 71,694 checked requests](docs/research/warm-worker-retention.md)
+
 ## How it works
 
 ```text
