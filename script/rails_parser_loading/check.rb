@@ -4,12 +4,14 @@ require "action_view"
 require "active_support/core_ext/string/inflections"
 require "digest"
 require "json"
+require "pathname"
 require "rails"
 require "rails/application/configuration"
 require "timeout"
 require "tmpdir"
 
-abort "Use CRuby 4.x and Rails 8.1.4.1" if RUBY_ENGINE != "ruby" || !RUBY_VERSION.start_with?("4.") || Rails.version != "8.1.4.1"
+abort "Use CRuby 4.x" if RUBY_ENGINE != "ruby" || !RUBY_VERSION.start_with?("4.")
+abort "Use Rails 8.1.4.1" if Rails.version != "8.1.4.1"
 
 mode = ARGV.fetch(0)
 ActionView.render_tracker = mode == "ruby" ? :ruby : :erb
@@ -61,7 +63,7 @@ when "lines"
     end
   end
 when "notes"
-  annotations = Rails::Application::Configuration.allocate.annotations
+  annotations = Rails::Application::Configuration.new(Pathname.pwd).annotations
   annotations.register_tags("REVIEW")
   Dir.mktmpdir do |dir|
     path = File.join(dir, "example.rb")
@@ -81,14 +83,15 @@ when "explicit"
   checks << require("action_view/render_parser") << require("rails/test_unit/test_parser")
 when "threads"
   gate = Queue.new
-  threads = 12.times.map do |index|
+  first_uses = [
+    -> { ActionView::RenderParser::Default.new("items/show", 'render(partial: "items/card")').render_calls },
+    -> { Rails::TestUnit::TestParser.definition_for(FixtureTests.instance_method(:test_method)).last.size },
+    -> { Rails::SourceAnnotationExtractor::Annotation.tags }
+  ]
+  threads = (first_uses * 4).map do |first_use|
     Thread.new do
       gate.pop
-      if index.even?
-        ActionView::RenderParser::Default.new("items/show", 'render(partial: "items/card")').render_calls
-      else
-        Rails::TestUnit::TestParser.definition_for(FixtureTests.instance_method(:test_method)).last.size
-      end
+      first_use.call
     end
   end
   threads.size.times { gate << true }
@@ -96,5 +99,9 @@ when "threads"
 else
   abort "Expected erb, ruby, lines, notes, explicit or threads"
 end
-puts JSON.generate(checks: checks.size, digest: Digest::SHA256.hexdigest(JSON.generate(checks)),
-                   prism_at_boot: at_boot, prism_after: prism_loaded?)
+puts JSON.generate(
+  checks: checks.size,
+  digest: Digest::SHA256.hexdigest(JSON.generate(checks)),
+  prism_at_boot: at_boot,
+  prism_after: prism_loaded?
+)
