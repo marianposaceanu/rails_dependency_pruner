@@ -44,6 +44,20 @@ def serve(profile, arm)
         warn "Puma peak verifier ran Process.warmup in PID #{Process.pid}"
       end
     PUMA
+  elsif arm.start_with?("trace-")
+    config = "tmp/worker-memory-puma.rb"
+    env["PRUNER_WORKER_TRACE"] = arm
+    env["PRUNER_FIDDLE_PATHS"] = Gem::Specification.find_by_name("fiddle").full_require_paths.join(File::PATH_SEPARATOR)
+    File.write("tmp/worker-memory.ru", <<~'RACK')
+      run WorkerMemory::Middleware.new(Rack::Builder.parse_file(File.expand_path("config.ru")))
+    RACK
+    File.write(config, <<~'PUMA')
+      original = File.expand_path("config/puma.rb")
+      instance_eval(File.read(original), original)
+      require "/probe/worker_memory"
+      rackup File.expand_path("tmp/worker-memory.ru")
+      before_worker_boot { WorkerMemory.start! }
+    PUMA
   end
   $stdout.reopen("#{EVIDENCE}/puma.log", "w")
   $stderr.reopen($stdout)
@@ -100,8 +114,24 @@ def observe(profile, arm, rounds)
   raise "Unexpected server processes at readiness" if cgroup_pids(CGROUP) != server_pids
   ruby_build = verified_ruby_build(environment, arm)
   ready_memory = process_memory(1, workers, vm_settings)
-  traffic = exercise_requests(entries, rounds: rounds)
+  tracing = arm.start_with?("trace-")
+  if tracing
+    responses = [request(entries.first)]
+    rounds.times { entries.each { |entry| responses << request(entry) } }
+    traffic = {total_requests: responses.size, routes: response_signatures(responses)}
+  else
+    traffic = exercise_requests(entries, rounds: rounds)
+  end
   workers = wait_for_workers(SOCKET, token: token, requests: traffic.fetch(:total_requests))
+  if tracing
+    workers.each do |worker|
+      pid = worker.fetch("pid")
+      phases = File.readlines("#{EVIDENCE}/worker-#{pid}.jsonl").map { |line| JSON.parse(line).fetch("phase") }
+      expected = %w[forked before_first first covered repeated]
+      expected << "after_gc" if arm == "trace-retained"
+      raise "Worker #{pid} missed a checkpoint; increase --rounds" if phases != expected
+    end
+  end
   raise "Server processes changed during the workload" if cgroup_pids(CGROUP) != server_pids
   final_memory = process_memory(1, workers, vm_settings)
   peak_bytes = Integer(File.read(File.join(CGROUP, "memory.peak")))

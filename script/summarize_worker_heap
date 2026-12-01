@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Summarize private CRuby heap dumps without emitting string values, paths or addresses."""
+import argparse
+from collections import Counter
+import heapq
+import json
+from pathlib import Path
+import re
+
+
+def source_group(path):
+    if not path:
+        return "unattributed"
+    gem = re.search(r"/gems/([^/]+)-\d[^/]*/", path)
+    if gem:
+        return gem.group(1)
+    if path.startswith("/tmp/app/"):
+        return "application"
+    return "ruby_or_other"
+
+
+def objects(path):
+    with path.open() as stream:
+        for line in stream:
+            yield json.loads(line)
+
+
+def summarize(path, top):
+    by_origin, interned, vm_sets = Counter(), Counter(), []
+    largest = []
+    count = 0
+    for row in objects(path):
+        size = row.get("memsize", 0)
+        origin = source_group(row.get("file"))
+        if row.get("fstring"):
+            interned[origin] += 1
+        if row.get("struct") == "VM/concurrent_set":
+            vm_sets.append(size)
+        if "generation" not in row:
+            continue
+        by_origin[origin] += size
+        count += 1
+        item = (size, row["address"], origin, row.get("struct", row["type"]))
+        if len(largest) < top:
+            heapq.heappush(largest, item)
+        elif size > largest[0][0]:
+            heapq.heapreplace(largest, item)
+
+    referrers = {address: Counter() for _, address, _, _ in largest}
+    for row in objects(path):
+        hits = referrers.keys() & row.get("references", ())
+        if hits:
+            kind = row.get("struct", row["type"])
+            if row["type"] == "ROOT":
+                kind = "ROOT/" + row["root"]
+            for address in hits:
+                referrers[address][kind] += 1
+    return {
+        "traced_survivors": count,
+        "traced_shallow_bytes": sum(by_origin.values()),
+        "shallow_bytes_by_allocation_source": dict(by_origin.most_common()),
+        "interned_strings_by_allocation_source": dict(interned.most_common()),
+        "vm_concurrent_set_bytes": sorted(vm_sets),
+        "largest_traced_objects": [
+            {"bytes": size, "allocation_source": origin, "type": kind, "direct_referrers": referrers[address]}
+            for size, address, origin, kind in sorted(largest, reverse=True)
+        ],
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("heaps", type=Path, nargs="+")
+    parser.add_argument("--top", type=int, default=8, help="largest traced survivors to follow per heap")
+    args = parser.parse_args()
+    if args.top < 1:
+        parser.error("--top must be positive")
+    print(json.dumps([summarize(path, args.top) for path in args.heaps], indent=2))

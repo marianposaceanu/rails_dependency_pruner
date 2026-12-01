@@ -98,12 +98,17 @@ def main():
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--prefork-warmup", action="store_true", help="also try Process.warmup before Puma forks")
     variants.add_argument("--compare-rehearsal", type=Path, help="compare two approved releases in alternating order")
+    variants.add_argument("--trace-workers", choices=["memory", "retained"],
+                          help="diagnose one approved release with sequential HTTP rotations; retained also writes private heaps")
     args = parser.parse_args()
     release = args.rehearsal.resolve()
     configurations = {"baseline": (release, "baseline"), "production": (release, "production")}
     if args.compare_rehearsal:
         candidate = args.compare_rehearsal.resolve()
         configurations = {"reference": (release, "production"), "candidate": (candidate, "production")}
+    elif args.trace_workers:
+        arm = "trace-" + args.trace_workers
+        configurations = {arm: (release, arm)}
     elif args.prefork_warmup:
         configurations["prefork"] = (release, "prefork")
     releases = {source for source, arm in configurations.values()}
@@ -138,6 +143,8 @@ def main():
               "prefork_warmup": args.prefork_warmup, "runs": rows}
     if args.compare_rehearsal:
         report["comparison_profile_id"] = metadata[candidate]["profile_id"]
+    if args.trace_workers:
+        report["worker_trace"] = args.trace_workers
     (output / "cluster-report.json").write_text(json.dumps(report, indent=2) + "\n")
 
 

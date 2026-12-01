@@ -115,18 +115,20 @@ module PumaWorkload
     start = monotonic
     timed = traffic(entries, rounds)
     elapsed = monotonic - start
-    responses = [first, *warmup, *timed].group_by(&:first)
-    signatures = responses.transform_values { |rows| rows.map(&:last).uniq }
-    raise "Response changed during the workload" unless signatures.values.all?(&:one?)
-
     {
       first_ms: first[1].round(2),
       requests: timed.size,
       total_requests: timed.size + warmup.size + 1,
       elapsed_seconds: elapsed.round(3),
       latency_ms: percentiles(timed.map { |row| row[1] }),
-      routes: signatures
+      routes: response_signatures([first, *warmup, *timed])
     }
+  end
+
+  def response_signatures(responses)
+    signatures = responses.group_by(&:first).transform_values { |rows| rows.map(&:last).uniq }
+    raise "Response changed during the workload" unless signatures.values.all?(&:one?)
+    signatures
   end
 
   def precompile_bytecode(app, env)
