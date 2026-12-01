@@ -35,7 +35,7 @@ Render a template --> caller supplied a buffer? --> yes --> use it as usual
                          render and return HTML
 ```
 
-In the experimental Rails 8.1.4.1 image, a compiled template remembers a size bucket and a capacity estimate for its own buffer. Only outputs of 1–16 KiB qualify. After two eligible sizes in the same bucket, the next render reserves space on its fresh empty string. The estimate adds one eighth of the last size and rounds up to 256 bytes. Very small and very large outputs clear the hint. Each render still owns its mutable buffer. The candidate stores two small numbers per participating template and keeps no response text. [Version-pinned patch](../../script/rails_warm_render/rails-8.1.4.1.patch) · [Upstream template rendering](https://github.com/rails/rails/blob/v8.1.4.1/actionview/lib/action_view/template.rb)
+In the experimental Rails 8.1.4.1 image, a compiled template remembers a size bucket and a capacity estimate for its own buffer. Only outputs of 1–16 KiB qualify. After two eligible sizes in the same bucket, the next render reserves space on its fresh empty string. The estimate adds one eighth of the last size and rounds up to 256 bytes. For a mutable template, an output outside the eligible range clears the hint. A frozen compiled template keeps its last setting. Each render still owns its mutable buffer. The candidate stores two small numbers per participating template and keeps no response text. [Version-pinned patch](../../script/rails_warm_render/rails-8.1.4.1.patch) · [Upstream template rendering](https://github.com/rails/rails/blob/v8.1.4.1/actionview/lib/action_view/template.rb)
 
 ## Did the hint change real renders?
 
@@ -68,6 +68,18 @@ We alternated four pairs of fresh, preloaded Puma clusters. Each used two six-th
 
 Paired changes subtract the control from the candidate within each pair before taking the median. Mean worker RSS fell in all four pairs, by 0.05–0.98 MiB. The largest process RSS moved in both directions, from a 0.38 MiB saving to a 0.31 MiB increase. Every cluster exceeded the **95.37 MiB** per-process budget corresponding to 100 decimal MB. These are short, synthetic traffic windows on one Linux arm64 machine.
 
+## What happened when Puma replaced a worker?
+
+Four additional alternating pairs used the same releases. After warm traffic we signaled one worker to exit while the observer kept sending requests. All **82,440 HTTP checks** passed, including **40,960 during replacement**. All 32 process reports matched their profile with zero unexpected events. The largest process finished within **0.01 MiB** of the same median on the two images. The paired differences ranged from a 2.36 MiB saving to a 3.42 MiB increase. [Replacement probe](../../script/puma_replacement.rb)
+
+| Worker replacement, medians across four boots per image | Control | With the hint | Median paired change |
+| --- | ---: | ---: | ---: |
+| Largest process RSS after replacement traffic | 103.71 MiB | 103.72 MiB | −0.03 MiB |
+| Replacement worker RSS at the end | 102.17 MiB | 101.69 MiB | −0.48 MiB |
+| Peak memory charged to the server cgroup | 173.97 MiB | 172.83 MiB | +0.50 MiB |
+| Signal to first checked response from the new worker | 63.64 ms | 88.95 ms | +3.68 ms |
+| p99 latency during replacement | 34.93 ms | 35.57 ms | +0.56 ms |
+
 ## Repeat on a pinned release
 
 Build the overlay against the pristine template file from Action View 8.1.4.1. The builder checks its SHA-256. Copy the generated `lib/action_view/template.rb` over the matching file in a disposable copy of the control image. Repeat the same application release rehearsal with both images, including the same bytecode preparation. [Overlay builder](../../script/rails_warm_render/build.rb) · [Prepare the release and verify rollback](100mb-rss.md#repeat-on-your-release)
@@ -86,6 +98,9 @@ bundle exec ruby /path/to/pruner/script/rails_warm_render/rotation.rb --count-hi
 # From the pruner checkout
 script/verify_puma_peak tmp/control-rehearsal --compare-rehearsal tmp/render-rehearsal \
   --observer-image ruby:4.0.10-slim --runs 4 --rounds 160 --output tmp/render-traffic
+script/verify_puma_peak tmp/control-rehearsal --compare-rehearsal tmp/render-rehearsal \
+  --observer-image ruby:4.0.10-slim --replace-worker --runs 4 --rounds 80 \
+  --output tmp/render-replacement
 ```
 
 ## What should we investigate next in Rails?
