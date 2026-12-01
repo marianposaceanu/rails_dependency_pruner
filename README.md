@@ -28,11 +28,9 @@ Five fresh processes per side used Ruby 4.0.10, Rails 8.1.4.1 and the same GC se
 
 ## Can it run in 100 MB?
 
-**The lowest verified result was 112.96 MiB (118.44 MB) per process after requests, jobs, tasks and a full GC.** That leaves an 18.44 MB gap to a 100 MB budget. In a repeat of the released setup, ordinary Rails used 161.04 MiB and the approved profile used 147.00 MiB. Keeping YJIT on and adjusting Ruby's heap brought the profile to 140.34 MiB. Turning YJIT off and using jemalloc with tighter GC reached 112.96 MiB. [Five configurations and how to reproduce them](docs/research/100mb-rss.md)
+**A custom image finished the rehearsed workload at 98.72 MB (94.14 MiB) per process. A busy Puma worker exceeded 100 MB.** Here 100 MB means 100,000,000 bytes. All five single-process runs finished under that budget after 83 requests, two jobs, tasks and a full GC. The released profile with stock dependencies and the same allocator, heap and YJIT settings used **112.96 MiB**. [Full workload and five samples](docs/research/on-demand-lexers-and-parsers.md) · [Ruby and allocator settings](docs/research/100mb-rss.md)
 
-With two Puma workers under HTTP traffic, the lower-memory setup cut peak server memory from **370.44 to 200.03 MiB** and served **10.9% fewer requests per second**. Compiling a Rails template helper with Spinel increased single-process RSS in all 12 matched comparisons, so the gem uses the Ruby implementation. [HTTP throughput and p99](docs/research/100mb-rss.md#what-did-it-cost-under-http-traffic) · [Spinel experiment](docs/research/spinel-template-path.md)
-
-The workers started under 100 MB. After the cluster served 129 HTTP requests, median worker RSS had grown from **93.80 to 112.66 MiB**. [Why the first requests are the next place to investigate](docs/research/100mb-rss.md#when-do-workers-cross-100-mb)
+The custom image loads a small set of syntax lexers at boot and defers three Rails features that use the Prism parser. Across **82,440 checked HTTP requests**, the largest Puma process after traffic fell from **122.69 to 104.40 MiB**. A first Python highlight took **53.53 ms** and loaded the full lexer catalogue. After the Ruby template parser also ran, the process reached **113.36 MiB**. Use these numbers when sizing workers that may serve cold features. [Puma and cold-feature measurements](docs/research/on-demand-lexers-and-parsers.md#how-much-does-a-running-puma-worker-use) · [What the workers retained](docs/research/worker-memory-ownership.md)
 
 ## How it works
 
@@ -221,7 +219,34 @@ jemalloc --> one arena for allocations across threads
          --> zero decay delay --> release unused pages sooner
 ```
 
-These are release-image settings. Switching off YJIT alone saved **23.91 MiB** per process on the approved profile. The lowest verified setup also used jemalloc and a smaller Ruby heap. Its warm p99 latency under concurrent traffic rose from **31.05 to 32.58 ms**. [Memory, latency and exact settings](docs/research/100mb-rss.md)
+These are release-image settings. With jemalloc and the Ruby heap settings held fixed, turning YJIT on raised warm throughput from **949 to 1,151 requests/s** and improved warm p99 from **33.47 to 28.60 ms**. It also raised the largest process after traffic from **122.29 to 154.83 MiB**. [YJIT comparison](docs/research/worker-memory-ownership.md#how-much-speed-does-yjit-buy-on-the-same-small-heap) · [Allocator settings](docs/research/100mb-rss.md)
+
+</details>
+
+<details>
+<summary>Load syntax lexers on demand in a custom image</summary>
+
+```text
+Boot                    load Ruby, plain text and four prerequisite files
+Reviewed language       use its loaded lexer --> return highlighted code
+Cold language or guess  load the full catalogue --> highlight as usual
+```
+
+Rouge 5.1.0 normally loads **237 lexer files** at boot. The experimental image starts with **six** and produces the same tokens on all 234 bundled lexer demos. On its own this change saved **15.01 MiB** after the reviewed workload. The first cold language pays to load the rest. [Implementation, compatibility and first-use measurements](docs/research/on-demand-lexers-and-parsers.md#how-the-rouge-catalogue-works)
+
+</details>
+
+<details>
+<summary>Load Rails source parsers only when a feature uses them</summary>
+
+```text
+Boot             register loaders for three Rails features
+First use        Ruby template tracker ---+
+                 test selection by line --+--> load original parser code
+                 source annotations ------+
+```
+
+Rails 8.1.4.1 required Prism at boot through all three features. Deferring them together saved another **3.80 MiB** with the on-demand Rouge catalogue already in place. The ERB dependency tracker, Ruby tracker, line filters and source notes all matched stock Rails in the behavior checks. [Three load paths and parity checks](docs/research/on-demand-lexers-and-parsers.md#why-three-rails-changes-were-necessary)
 
 </details>
 
