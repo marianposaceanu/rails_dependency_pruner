@@ -5,6 +5,7 @@ Each experiment names its control, Ruby and Rails versions, workload and sample 
 | Question | Where to start |
 | --- | --- |
 | Why does a warm Rails worker grow while serving the same requests? | [Memory at 32, 512 and 2,048 responses, surviving records and template data](warm-worker-retention.md) |
+| Can smaller Action View buffers reduce memory during rendering? | [Temporary allocation sizes, rendering behavior and busy worker RSS](action-view-render-buffers.md) |
 | How much does a Rails-only change save during worker replacement? | [Active Record SQLite helpers, matched RSS and 82,440 HTTP requests](rails-worker-replacement.md) · [Adapter behavior and delegation memory](active-record-ddl-loading.md) |
 | Should Puma's master load models or generate their attribute methods? | [Three configurations, 343 methods and 92,745 checked HTTP requests](rails-worker-replacement.md#does-generating-model-methods-before-fork-help) |
 | Are Action View's date selector and the route inspector worth deferring? | [Forty fresh processes, Ruby object storage and RSS](view-and-inspector-loading.md) |

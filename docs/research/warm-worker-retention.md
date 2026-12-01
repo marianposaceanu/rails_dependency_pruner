@@ -76,4 +76,4 @@ script/summarize_warm_worker_heap tmp/warm-workers/late-retained/*/worker-*-512-
 script/summarize_warm_worker_heap tmp/warm-workers/late-retained/*/worker-*-2048-heap.jsonl
 ```
 
-For a next Rails optimization, measure the temporary work behind repeated partial rendering. Compare its allocation rate and private dirty growth with the unmodified renderer, then judge the outcome on ordinary concurrent traffic and worker replacement. The ownership results give little room for savings from evicting model instances or compiled templates on the reviewed request mix. [Worker replacement protocol](rails-worker-replacement.md)
+The ownership results give little room for savings from evicting model instances or compiled templates on these eight paths. We followed the temporary string storage from a rendered template into its HTML response and tested smaller initial buffers under concurrent HTTP traffic. [Action View buffer experiment](action-view-render-buffers.md)

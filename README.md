@@ -294,6 +294,18 @@ In nine fresh Puma clusters, loading the two classes before fork reduced median 
 </details>
 
 <details>
+<summary>Size Action View buffers from recent renders</summary>
+
+```text
+Two similar renders of a template --> remember their approximate size
+Next render --> reserve space in a fresh string --> append and return HTML
+```
+
+In an experimental Rails image the size hint fired on 17 of 39 template renders and saved about **1.9 KiB of temporary Ruby storage per request**. Across four steady-traffic pairs, the largest process still used **104.65 MiB** with the hint and **104.50 MiB** with the usual renderer. Use stock Action View for this memory target. [Ruby allocations, rendering checks and Puma results](docs/research/action-view-render-buffers.md)
+
+</details>
+
+<details>
 <summary>Two smaller Rails loading experiments</summary>
 
 ```text
