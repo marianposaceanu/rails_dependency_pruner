@@ -114,6 +114,8 @@ Rehearse the disable-and-restart step during the canary. Approval binds the prof
 
 ## Reference
 
+For measured experiments beyond the released profile, see [Ruby performance research](docs/research/ruby-performance.md).
+
 Run `bundle exec rails-dependency-pruner --help` for the full command list.
 
 - [Runtime tracing, engine configuration and planner rules](docs/runtime-and-planner.md)
