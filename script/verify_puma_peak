@@ -1,201 +1,294 @@
-#!/usr/bin/env python3
-"""Measure an approved release in fresh, server-only Linux memory cgroups."""
-import argparse
-import json
-from pathlib import Path
-import secrets
-import subprocess
+#!/usr/bin/env ruby
+# frozen_string_literal: true
 
-SCRIPTS = Path(__file__).resolve().parent
-PROFILE = "config/rails_dependency_pruner_profile.json"
-PROBE = "/probe/puma_peak.rb"
+require "json"
+require "optparse"
+require "pathname"
+require "securerandom"
 
+abort "Use Ruby 4.x" unless RUBY_VERSION.start_with?("4.")
 
-def docker(*args, check=True, **kwargs):
-    return subprocess.run(["docker", *args], check=check, text=True, **kwargs)
+class PumaPeakVerifier
+  PROBE = "/probe/puma_peak.rb"
+  PROFILE = "application/config/rails_dependency_pruner_profile.json"
+  TRACE_MODES = %w[memory retained].freeze
+  WARM_MODES = %w[control memory gc notifications cohorts retained late-retained].freeze
 
+  def initialize
+    @runs = 3
+    @replace = false
+    @parser = OptionParser.new do |opts|
+      opts.banner = "Usage: verify_puma_peak REHEARSAL --output DIRECTORY [options]"
+      opts.separator "Measure an approved release in fresh, server-only Linux memory cgroups."
+      opts.separator "REHEARSAL is the directory produced by script/verify_app_release."
+      opts.on("--output DIRECTORY", "Fresh directory for private evidence") { |path| @output = Pathname.new(path) }
+      opts.on("--runs N", "Fresh boots per configuration (default 3)") { |n| @runs = positive(n) }
+      opts.on("--rounds N", "Rotations per client (default 12, or about 5120 sequential requests for --warm-workers)") do |n|
+        @rounds = positive(n)
+      end
+      opts.on("--observer-image IMAGE", "Local Ruby 4 image for the HTTP clients") { |image| @observer = image }
+      opts.on("--replace-worker", "Replace a warm worker during a second window of traffic") { @replace = true }
+      opts.on("--prefork-warmup", "Also try Process.warmup before Puma forks") { variant(:prefork) }
+      opts.on("--compare-rehearsal DIRECTORY", "Compare two approved releases in alternating order") do |path|
+        variant(:compare, path)
+      end
+      opts.on("--trace-workers MODE", "Sequential diagnostic replay (#{TRACE_MODES.join(', ')})") do |mode|
+        variant(:trace, choice(mode, TRACE_MODES))
+      end
+      opts.on("--prefork-models FILE", "Compare model loading and attribute generation using a private JSON list of class names") do |path|
+        variant(:models, path)
+      end
+      opts.on("--warm-workers MODE", "Sequential checkpoints at 32, 512 and 2048 requests (#{WARM_MODES.join(', ')}). Retained modes write private heaps.") do |mode|
+        variant(:warm, choice(mode, WARM_MODES))
+      end
+      opts.on("-h", "--help", "Show this help") do
+        puts opts
+        exit
+      end
+    end
+  end
 
-def positive(value):
-    count = int(value)
-    if count < 1:
-        raise argparse.ArgumentTypeError("expected a positive integer")
-    return count
+  def run(argv)
+    begin
+      # Keep the declared CLI: OptionParser otherwise adds implicit version and completion switches.
+      @parser.base.long.clear
+      parse_arguments(argv)
+      raise OptionParser::InvalidArgument, "expected one rehearsal directory" if argv.size != 1
+      raise OptionParser::MissingArgument, "--output" unless @output
+      @release = Pathname.new(argv.first).realpath
+      arms = configurations
+      @metadata = arms.values.map(&:first).uniq.to_h { |release| [release, rehearsal_metadata(release)] }
+      configure_rounds
+      @observer = @metadata.fetch(@release).fetch("image") if @observer.to_s.empty?
+      @output.mkpath
+      @output = @output.realpath
+      raise ArgumentError, "use an empty evidence directory to keep the runs separate" unless @output.children.empty?
+    rescue OptionParser::ParseError, ArgumentError, TypeError, KeyError, JSON::ParserError, SystemCallError => error
+      warn @parser.banner
+      warn error.message
+      exit 2
+    end
 
-
-def order(runs, arms):
-    orders = [arms[index:] + arms[:index] for index in range(len(arms))]
-    if len(arms) == 3:
-        orders += [list(reversed(block)) for block in orders]
-    for index in range(runs):
-        yield from orders[index % len(orders)]
-
-
-def trial(release, image, arm, rounds, folder, observer_image=None, model_study=None):
-    name = "pruner-peak-" + secrets.token_hex(8)
-    token = secrets.token_hex(16)
-    frozen_gem = release / "rails_dependency_pruner"
-    common = ["--pull=never", "--user", "0:0", "--entrypoint", "ruby",
-              "-v", f"{SCRIPTS}:/probe:ro", "-e", "RAILS_ENV=production", "-e", "RACK_ENV=production",
-              "-e", "SECRET_KEY_BASE_DUMMY=1", "-e", "BUNDLE_DEPLOYMENT=0"]
-    app = ["-v", f"{name}:/tmp/app", "-v", f"{frozen_gem}:{frozen_gem}:ro"]
-    evidence = ["-v", f"{folder}:/evidence", "-e", f"CONTROL_TOKEN={token}"]
-    model_args = []
-    if model_study:
-        names, mode = model_study
-        model_args = ["-v", f"{names}:/private-models.json:ro", "-e", f"PRUNER_MODEL_WARMUP={mode}"]
-    folder.mkdir()
-    docker("volume", "create", name, stdout=subprocess.DEVNULL)
-    try:
-        # File copies and Bootsnap compilation are charged to the preparer's cgroup.
-        docker("run", "--rm", "--network", "none", *common, *app,
-               "-v", f"{release / 'application'}:/prepared:ro", image, PROBE, "prepare")
-        server = docker("run", "-d", "--network", "none", "--cgroupns=private",
-                        *common, *app, *evidence, *model_args, image, PROBE, "serve", arm, capture_output=True).stdout.strip()
-        client = name + "-observer"
-        try:
-            with (folder / "observer.log").open("w") as log:
-                observer = docker("run", "--rm", "--name", client, "--network", f"container:{server}",
-                                  "--pid", f"container:{server}", "--cgroupns=private", "--cap-add", "SYS_PTRACE",
-                                  *common, "-v", f"{name}:/tmp/app:ro", *evidence, observer_image or image, PROBE,
-                                  "observe", arm, str(rounds), check=False, stdout=log, stderr=subprocess.STDOUT)
-            if observer.returncode:
-                raise RuntimeError(f"Cluster check failed. See Puma and observer logs in {folder}")
-            docker("stop", "-t", "15", server, stdout=subprocess.DEVNULL)
-        finally:
-            docker("rm", "-f", client, check=False, capture_output=True)
-            docker("rm", "-f", server, stdout=subprocess.DEVNULL)
-    finally:
-        docker("volume", "rm", name, stdout=subprocess.DEVNULL)
-    return json.loads((folder / "metrics.json").read_text())
-
-
-def verify_summaries(folder, row, profile_id):
-    summaries = []
-    pids = [process["pid"] for process in row["final_memory"]]
-    if "replacement" in row:
-        pids.append(row["replacement"]["retired_pid"])
-    for pid in pids:
-        summary = json.loads((folder / f"events-{pid}.json").read_text())
-        if summary["profile_id"] != profile_id or summary["pid"] != pid or summary["mode"] != "production":
-            raise ValueError(f"{folder.name}: wrong process, mode or profile")
-        if summary["unexpected_events_count"] != 0:
-            raise ValueError(f"{folder.name}: unexpected runtime events")
-        summaries.append({"pid": pid, "unexpected_events": summary["unexpected_events_count"]})
-    return summaries
-
-
-def rehearsal_metadata(release):
-    run = json.loads((release / "run.json").read_text())
-    profile = json.loads((release / "application" / PROFILE).read_text())
-    if not run["image"] or not (release / "rails_dependency_pruner").is_dir():
-        raise ValueError(f"{release}: expected a Linux rehearsal with a frozen gem and a local image")
-    if profile["safety"]["production_allowed"] is not True or profile["profile_id"] != run["profile_id"]:
-        raise ValueError(f"{release}: rehearsal and approved profile must match")
-    return run
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("rehearsal", type=Path, help="directory produced by script/verify_app_release")
-    parser.add_argument("--output", required=True, type=Path, help="a fresh directory for private evidence")
-    parser.add_argument("--runs", type=positive, default=3, help="fresh boots per configuration (default 3)")
-    parser.add_argument("--rounds", type=positive, help="rotations per client (default 12, or about 5120 sequential requests for --warm-workers)")
-    parser.add_argument("--observer-image", help="local Ruby 4 image for the HTTP clients when comparing server images")
-    parser.add_argument("--replace-worker", action="store_true",
-                        help="replace one warm worker during a second window of --rounds rotations per client")
-    variants = parser.add_mutually_exclusive_group()
-    variants.add_argument("--prefork-warmup", action="store_true", help="also try Process.warmup before Puma forks")
-    variants.add_argument("--compare-rehearsal", type=Path, help="compare two approved releases in alternating order")
-    variants.add_argument("--trace-workers", choices=["memory", "retained"],
-                          help="diagnose one approved release with sequential HTTP rotations; retained also writes private heaps")
-    variants.add_argument("--prefork-models", type=Path, help="compare lazy loading, class loading and attribute method generation for a private JSON list of model names during worker replacement")
-    variants.add_argument("--warm-workers", choices=["control", "memory", "gc", "notifications", "cohorts", "retained", "late-retained"],
-                          help="replay reviewed routes sequentially; sample warmed workers at 32, 512 and 2048 requests. Retained modes write private heap dumps.")
-    args = parser.parse_args()
-    release = args.rehearsal.resolve()
-    if args.replace_worker and (args.trace_workers or args.prefork_warmup or args.warm_workers):
-        parser.error("--replace-worker supports an approved rehearsal or a comparison of approved rehearsals")
-    approved_arm = "replace-worker" if args.replace_worker else "production"
-    configurations = {"production": (release, approved_arm)}
-    if args.prefork_models:
-        names = args.prefork_models.resolve()
-        if not names.is_file():
-            parser.error("--prefork-models needs a private JSON file containing reviewed class names")
-        configurations = {mode: (release, "replace-worker") for mode in ("lazy", "classes", "generated")}
-    elif args.compare_rehearsal:
-        candidate = args.compare_rehearsal.resolve()
-        configurations = {"reference": (release, approved_arm), "candidate": (candidate, approved_arm)}
-    elif args.warm_workers:
-        arm = "warm-" + args.warm_workers
-        configurations = {arm: (release, arm)}
-    elif args.trace_workers:
-        arm = "trace-" + args.trace_workers
-        configurations = {arm: (release, arm)}
-    elif not args.replace_worker:
-        configurations = {"baseline": (release, "baseline"), **configurations}
-        if args.prefork_warmup:
-            configurations["prefork"] = (release, "prefork")
-    releases = {source for source, arm in configurations.values()}
-    try:
-        metadata = {source: rehearsal_metadata(source) for source in releases}
-    except (OSError, KeyError, ValueError) as error:
-        parser.error(str(error))
-    if args.warm_workers:
-        try:
-            coverage = json.loads((release / "application/tmp/coverage.json").read_text())
-            paths = coverage["requests"]["paths"]
-            if not isinstance(paths, list) or not paths:
-                raise ValueError("--warm-workers needs a nonempty list of reviewed requests")
-        except (OSError, KeyError, TypeError, ValueError) as error:
-            parser.error(str(error))
-        if args.rounds is None:
-            args.rounds = (5120 + len(paths) - 1) // len(paths)
-        if 1 + args.rounds * len(paths) < 4096:
-            parser.error("two workers each need 2048 requests; increase --rounds")
-    elif args.rounds is None:
-        args.rounds = 12
-    observer_image = args.observer_image or metadata[release]["image"]
-
-    output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    if any(output.iterdir()):
-        parser.error("use an empty evidence directory to keep the runs separate")
     rows = []
-    for index, label in enumerate(order(args.runs, list(configurations)), start=1):
-        source, arm = configurations[label]
-        run = metadata[source]
-        folder = output / f"{index:02}-{label}"
-        model_study = (names, label) if args.prefork_models else None
-        row = trial(source, run["image"], arm, args.rounds, folder, observer_image, model_study)
-        if args.prefork_models:
-            warmup = json.loads((folder / "model-warmup.json").read_text())
-            forks = [json.loads(line) for line in (folder / "model-forks.jsonl").read_text().splitlines()]
-            if warmup["master_pid"] != 1 or warmup["mode"] != label or forks != [{"master_pid": 1}] * 3:
-                raise ValueError(f"{folder.name}: expected one model setup and three disconnected forks in the master")
-            row["model_warmup"] = warmup
-        row["configuration"] = label
-        row["server_image"] = run["image"]
-        response = (row["response_digest"], row["total_requests"])
-        if rows and response != (rows[0]["response_digest"], rows[0]["total_requests"]):
-            raise ValueError(f"{folder.name}: responses or request counts differ across configurations")
-        if arm != "baseline":
-            row["process_summaries"] = verify_summaries(folder, row, run["profile_id"])
-        rows.append(row)
-        print(f"{folder.name}: {row['total_requests']} checked requests, "
-              f"{row['server_peak_bytes'] / 2**20:.2f} MiB server peak", flush=True)
-    report = {"profile_id": metadata[release]["profile_id"], "observer_image": observer_image,
-              "rounds": args.rounds, "runs_per_arm": args.runs,
-              "prefork_warmup": args.prefork_warmup, "runs": rows}
-    if args.compare_rehearsal:
-        report["comparison_profile_id"] = metadata[candidate]["profile_id"]
-    if args.replace_worker or args.prefork_models:
-        report["replace_worker"] = True
-    if args.warm_workers:
-        report["warm_workers"] = args.warm_workers
-    if args.trace_workers:
-        report["worker_trace"] = args.trace_workers
-    (output / "cluster-report.json").write_text(json.dumps(report, indent=2) + "\n")
+    each_label(arms.keys) do |label|
+      release, arm = arms.fetch(label)
+      run = @metadata.fetch(release)
+      folder = @output.join(format("%02d-%s", rows.size + 1, label))
+      row = trial(release, run.fetch("image"), arm, folder, label)
+      row["model_warmup"] = model_warmup(folder, label) if @variant == :models
+      row["configuration"] = label
+      row["server_image"] = run.fetch("image")
+      signature = row.fetch_values("response_digest", "total_requests")
+      if rows.any? && signature != rows.first.fetch_values("response_digest", "total_requests")
+        raise "#{folder.basename}: responses or request counts differ across configurations"
+      end
+      row["process_summaries"] = verify_summaries(folder, row, run.fetch("profile_id")) if arm != "baseline"
+      rows << row
+      peak_mib = row.fetch("server_peak_bytes").fdiv(2**20)
+      puts format("%s: %d checked requests, %.2f MiB server peak", folder.basename, row.fetch("total_requests"), peak_mib)
+      $stdout.flush
+    end
+    report = {
+      profile_id: @metadata.fetch(@release).fetch("profile_id"), observer_image: @observer,
+      rounds: @rounds, runs_per_arm: @runs, prefork_warmup: @variant == :prefork, runs: rows
+    }
+    report[:comparison_profile_id] = @metadata.fetch(arms.fetch("candidate").first).fetch("profile_id") if @variant == :compare
+    report[:replace_worker] = true if @replace || @variant == :models
+    report[:warm_workers] = @value if @variant == :warm
+    report[:worker_trace] = @value if @variant == :trace
+    @output.join("cluster-report.json").write(JSON.pretty_generate(report) + "\n")
+  end
 
+  private
 
-if __name__ == "__main__":
-    main()
+  def parse_arguments(argv)
+    # OptionParser normally consumes the next flag as an option's required value.
+    required = @parser.top.list.grep(OptionParser::Switch::RequiredArgument).flat_map(&:long)
+    argv.each_cons(2) do |flag, following|
+      break if %w[-- -h --help].include?(flag)
+      next unless flag.start_with?("--")
+      next unless required.any? { |option| option.start_with?(flag) }
+      next if following == "-" || !following.start_with?("-")
+      next if following.match?(/\A-(?:\d+|\d*\.\d+)\z/)
+      raise OptionParser::MissingArgument, flag
+    end
+    @parser.permute!(argv)
+  end
+
+  def positive(value)
+    count = Integer(value, 10, exception: false)
+    raise OptionParser::InvalidArgument, "expected a positive integer" unless count&.positive?
+    count
+  end
+
+  def choice(value, allowed)
+    raise OptionParser::InvalidArgument, "expected one of #{allowed.join(', ')}" unless allowed.include?(value)
+    value
+  end
+
+  def variant(name, value = nil)
+    raise OptionParser::InvalidArgument, "choose one comparison or diagnostic mode" if @variant && @variant != name
+    @variant = name
+    @value = value
+  end
+
+  def configurations
+    if @replace && %i[trace prefork warm].include?(@variant)
+      raise ArgumentError, "--replace-worker supports an approved rehearsal or a comparison of approved rehearsals"
+    end
+    approved = @replace ? "replace-worker" : "production"
+    case @variant
+    when :models
+      path = Pathname.new(@value)
+      raise ArgumentError, "--prefork-models needs a private JSON file containing reviewed class names" unless path.file?
+      @models = path.realpath
+      %w[lazy classes generated].to_h { |label| [label, [@release, "replace-worker"]] }
+    when :compare
+      { "reference" => [@release, approved], "candidate" => [Pathname.new(@value).realpath, approved] }
+    when :warm, :trace
+      arm = "#{@variant}-#{@value}"
+      { arm => [@release, arm] }
+    else
+      return { "production" => [@release, approved] } if @replace
+      arms = { "baseline" => [@release, "baseline"], "production" => [@release, approved] }
+      arms["prefork"] = [@release, "prefork"] if @variant == :prefork
+      arms
+    end
+  end
+
+  def configure_rounds
+    if @variant == :warm
+      coverage = json_object(@release.join("application/tmp/coverage.json"))
+      paths = coverage.dig("requests", "paths")
+      raise ArgumentError, "--warm-workers needs a nonempty list of reviewed requests" unless paths.is_a?(Array)
+      raise ArgumentError, "--warm-workers needs a nonempty list of reviewed requests" if paths.empty?
+      @rounds ||= (5120 + paths.size - 1) / paths.size
+      if 1 + @rounds * paths.size < 4096
+        raise ArgumentError, "two workers each need 2048 requests; increase --rounds"
+      end
+    else
+      @rounds ||= 12
+    end
+  end
+
+  def each_label(labels)
+    rotations = labels.size.times.map { |i| labels.rotate(i) }
+    rotations += rotations.map(&:reverse) if labels.size == 3
+    @runs.times do |i|
+      rotations.fetch(i % rotations.size).each { |label| yield label }
+    end
+  end
+
+  def json_object(path)
+    data = JSON.parse(path.read)
+    raise ArgumentError, "expected a JSON object in #{path}" unless data.is_a?(Hash)
+    data
+  end
+
+  def rehearsal_metadata(release)
+    run = json_object(release.join("run.json"))
+    profile = json_object(release.join(PROFILE))
+    if run.fetch("image").to_s.empty? || !release.join("rails_dependency_pruner").directory?
+      raise ArgumentError, "#{release}: expected a Linux rehearsal with a frozen gem and a local image"
+    end
+    if profile.dig("safety", "production_allowed") != true || profile.fetch("profile_id") != run.fetch("profile_id")
+      raise ArgumentError, "#{release}: rehearsal and approved profile must match"
+    end
+    run
+  end
+
+  def trial(release, image, arm, folder, label)
+    volume = "pruner-peak-#{SecureRandom.hex(8)}"
+    server = "#{volume}-server"
+    client = "#{volume}-observer"
+    gem_path = release.join("rails_dependency_pruner")
+    common = [
+      "--pull=never", "--user", "0:0", "--entrypoint", "ruby",
+      "-v", "#{__dir__}:/probe:ro", "-e", "RAILS_ENV=production", "-e", "RACK_ENV=production",
+      "-e", "SECRET_KEY_BASE_DUMMY=1", "-e", "BUNDLE_DEPLOYMENT=0"
+    ]
+    app = ["-v", "#{volume}:/tmp/app", "-v", "#{gem_path}:#{gem_path}:ro"]
+    evidence = ["-v", "#{folder}:/evidence", "-e", "CONTROL_TOKEN=#{SecureRandom.hex(16)}"]
+    model_args = @models ? ["-v", "#{@models}:/private-models.json:ro", "-e", "PRUNER_MODEL_WARMUP=#{label}"] : []
+    folder.mkdir
+    begin
+      docker!("volume", "create", volume, out: File::NULL)
+      # Keep file copies and bytecode compilation in the preparer's own cgroup.
+      preparer = "#{volume}-preparer"
+      begin
+        docker!(
+          "run", "--rm", "--name", preparer, "--network", "none", *common, *app,
+          "-v", "#{release.join('application')}:/prepared:ro", image, PROBE, "prepare"
+        )
+      ensure
+        cleanup("rm", "-f", preparer) if $!
+      end
+      begin
+        docker!(
+          "run", "-d", "--name", server, "--network", "none", "--cgroupns=private",
+          *common, *app, *evidence, *model_args, image, PROBE, "serve", arm, out: File::NULL
+        )
+        folder.join("observer.log").open("w") do |log|
+          observed = system(
+            "docker", "run", "--rm", "--name", client, "--network", "container:#{server}",
+            "--pid", "container:#{server}", "--cgroupns=private", "--cap-add", "SYS_PTRACE",
+            *common, "-v", "#{volume}:/tmp/app:ro", *evidence, @observer, PROBE,
+            "observe", arm, @rounds.to_s, out: log, err: [:child, :out]
+          )
+          raise "Cluster check failed. See Puma and observer logs in #{folder}" unless observed
+        end
+        docker!("stop", "-t", "15", server, out: File::NULL)
+      ensure
+        system("docker", "rm", "-f", client, out: File::NULL, err: File::NULL)
+        cleanup("rm", "-f", server)
+      end
+    ensure
+      cleanup("volume", "rm", volume)
+    end
+    JSON.parse(folder.join("metrics.json").read)
+  end
+
+  def docker!(*args, **redirect)
+    return if system("docker", *args, **redirect)
+    raise "docker #{args.first} failed"
+  end
+
+  def cleanup(*args)
+    if $!
+      # Preserve the trial failure even when Docker never created this resource.
+      system("docker", *args, out: File::NULL, err: File::NULL)
+    else
+      docker!(*args, out: File::NULL)
+    end
+  end
+
+  def model_warmup(folder, label)
+    warmup = JSON.parse(folder.join("model-warmup.json").read)
+    forks = folder.join("model-forks.jsonl").each_line.map { |line| JSON.parse(line) }
+    if warmup.fetch("master_pid") != 1 || warmup.fetch("mode") != label || forks != [{ "master_pid" => 1 }] * 3
+      raise "#{folder.basename}: expected one model setup and three disconnected forks in the master"
+    end
+    warmup
+  end
+
+  def verify_summaries(folder, row, profile_id)
+    pids = row.fetch("final_memory").map { |process| process.fetch("pid") }
+    pids << row.fetch("replacement").fetch("retired_pid") if row.key?("replacement")
+    pids.map do |pid|
+      summary = JSON.parse(folder.join("events-#{pid}.json").read)
+      if summary.fetch("profile_id") != profile_id || summary.fetch("pid") != pid || summary.fetch("mode") != "production"
+        raise "#{folder.basename}: wrong process, mode or profile"
+      end
+      unexpected = summary.fetch("unexpected_events_count")
+      raise "#{folder.basename}: unexpected runtime events" if unexpected != 0
+      { pid: pid, unexpected_events: unexpected }
+    end
+  end
+end
+
+begin
+  PumaPeakVerifier.new.run(ARGV)
+rescue StandardError => error
+  warn error.message
+  exit 1
+end
