@@ -52,10 +52,34 @@ script/verify_puma_peak tmp/control-rehearsal --compare-rehearsal tmp/ddl-rehear
   --output tmp/rails-worker-replacement
 ```
 
+## Does generating model methods before fork help?
+
+In a separate diagnostic we traced successful calls to Active Record's `define_attribute_methods` through the full workload. In each of four fresh processes (two per image), Rails finished boot with zero loaded descendants of `ActiveRecord::Base`. After boot, two models generated **343 methods** in their attribute-method modules. Repeat with `bundle exec ruby /path/to/pruner/script/rails_feature_loading/attribute_generation.rb tmp/pruner_workload.rb` inside the prepared app. [Aggregate method-generation probe](../../script/rails_feature_loading/attribute_generation.rb)
+
+We compared three research hooks with the **same control image**, profile, application and schema. The first kept model loading lazy. The second loaded only those two classes in the preloaded master. The third also generated their attribute methods. Each arm cleared the master's database connections before fork. Across three rotated groups, nine fresh clusters passed **92,745 checked HTTP requests**, including 46,080 during worker replacement. All 36 server process reports had the correct pin and zero unexpected events. All 27 fork checks found disconnected Active Record pools. [Pre-fork probe](../../script/rails_feature_loading/prefork_models.rb) · [Rails' existing attribute-method warmup](https://github.com/rails/rails/blob/v8.1.4.1/activerecord/lib/active_record/railtie.rb)
+
+| Median across three boots per arm | Lazy | Load two classes | Also generate 343 methods |
+| --- | ---: | ---: | ---: |
+| Time in master setup hook | 0.05 ms | 4.73 ms | 8.50 ms |
+| Time until both workers were ready | 702.1 ms | 696.5 ms | 705.8 ms |
+| Largest process RSS after replacement | 104.02 MiB | 104.15 MiB | 104.05 MiB |
+| Surviving worker's private dirty memory | 46.20 MiB | 44.66 MiB | 43.86 MiB |
+| Replacement worker's private dirty memory | 42.99 MiB | 40.80 MiB | 41.42 MiB |
+| Peak memory charged to the server cgroup | 173.08 MiB | 170.95 MiB | 171.23 MiB |
+| First checked response from replacement | 89.49 ms | 88.67 ms | 94.06 ms |
+| p99 latency during replacement | 35.52 ms | 34.00 ms | 34.27 ms |
+
+Loading just the classes had the lowest median server peak, **2.13 MiB** below lazy loading. Explicit generation reduced the surviving worker's private dirty memory in all three groups. The largest process still used approximately **104 MiB** in every arm. Shared pages count in the RSS of each worker that maps them. These results favor testing class loading when the budget applies to a whole server. They give little reason to generate attribute methods for a per-worker RSS target.
+
+To repeat, use a private JSON array of fully qualified model names chosen from your workload. For example, a fixture app could use `["Report", "ReportEntry"]`. The control and both candidate arms run automatically.
+
+```sh
+script/verify_puma_peak tmp/control-rehearsal --prefork-models /path/to/models.json \
+  --runs 3 --rounds 80 --observer-image ruby:4.0.10-slim --output tmp/model-warmup
+```
+
 ## What should we investigate next in Rails?
 
-**Test whether generating model attribute methods before Puma forks reduces worker memory.** In a separate diagnostic we traced successful calls to Active Record's `define_attribute_methods` through the full workload. In each of four fresh processes (two per image), Rails finished boot with zero loaded descendants of `ActiveRecord::Base`. After boot, two models generated **343 methods** in their attribute-method modules. This count establishes a repeated piece of work. It gives no estimate of reclaimable RSS. Repeat with `bundle exec ruby /path/to/pruner/script/rails_feature_loading/attribute_generation.rb tmp/pruner_workload.rb` inside the prepared app. [Aggregate method-generation probe](../../script/rails_feature_loading/attribute_generation.rb)
-
-Compare three master configurations with the same database schema. First, keep today's lazy loading. Second, load the two reviewed model classes before fork. Third, also generate their attribute methods before fork. Measure worker private dirty memory, whole-server peak and first-request latency during replacement, including any cost to readiness or opening database connections. Sharing a page can benefit the server while that page still counts in each worker's RSS. [Rails' existing attribute-method warmup](https://github.com/rails/rails/blob/v8.1.4.1/activerecord/lib/active_record/railtie.rb) · [Worker memory trace](worker-memory-ownership.md)
+Trace a **warmed** worker from its first completed request rotation through sustained traffic. Pair Rails' template-rendering and model-instantiation events with surviving Ruby objects before and after a full GC in a separate diagnostic replay. That would identify which rendered data or materialized records accumulate after boot and whether their lifetime offers a larger saving than moving code across the fork. [Earlier first-32-response trace](worker-memory-ownership.md) · [Rails instrumentation](https://guides.rubyonrails.org/active_support_instrumentation.html)
 
 Two smaller candidates can wait. Deferring Action View's date selector and Action Dispatch's route inspector each saved about 0.1 MiB of shallow Ruby object storage, with RSS differences in both directions. The Active Support delegation trace also put a bound on a possible native rewrite. The generator's surviving objects accounted for about 1.46 MiB of shallow size across separate boot and early-request traces, and sharing one implementation changed method reflection. [View and route-inspector measurement](view-and-inspector-loading.md) · [Delegation measurements and Spinel implications](active-record-ddl-loading.md#would-sharing-active-supports-delegate-code-save-more)
