@@ -64,9 +64,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, help="Local mp-com-redux Git checkout. Only committed HEAD is read.")
     parser.add_argument("--bundle", default=shutil.which("bundle"), help="Bundler executable for the app's Ruby/gemset")
+    parser.add_argument("--gem-source", default=REPO, type=Path,
+                        help="Working gem directory or a previous run's rails_dependency_pruner snapshot")
     parser.add_argument("--linux-image", help="Local Linux image with this application bundle and sqlite-vec installed")
     parser.add_argument("--no-warm-active-record", dest="warm_active_record", action="store_false",
                         help="Measure the same workload with only --disable-eager-load")
+    parser.add_argument("--gc-growth-factor", type=float, help="RUBY_GC_HEAP_GROWTH_FACTOR for all variants")
+    parser.add_argument("--gc-free-slots-goal-ratio", type=float,
+                        help="RUBY_GC_HEAP_FREE_SLOTS_GOAL_RATIO for all variants")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--request-rounds", type=int, default=10)
     parser.add_argument("--output", type=Path, help="New directory for the isolated application, logs, and reports")
@@ -85,6 +90,15 @@ def main():
         parser.error("pass --bundle for the app's local bundle")
     if min(args.runs, args.request_rounds) < 1:
         parser.error("runs and request rounds must be positive")
+    gc_env = {}
+    if args.gc_growth_factor is not None:
+        if not (1 < args.gc_growth_factor < float("inf")):
+            parser.error("--gc-growth-factor must be finite and greater than 1")
+        gc_env["RUBY_GC_HEAP_GROWTH_FACTOR"] = str(args.gc_growth_factor)
+    if args.gc_free_slots_goal_ratio is not None:
+        if not (0 < args.gc_free_slots_goal_ratio < 1):
+            parser.error("--gc-free-slots-goal-ratio must be between 0 and 1")
+        gc_env["RUBY_GC_HEAP_FREE_SLOTS_GOAL_RATIO"] = str(args.gc_free_slots_goal_ratio)
     if args.output:
         root = args.output.resolve()
         root.mkdir(parents=True, exist_ok=False)
@@ -105,9 +119,9 @@ def main():
     gem = root / "rails_dependency_pruner"
     gem.mkdir()
     for folder in ("lib", "config", "exe"):
-        shutil.copytree(REPO / folder, gem / folder)
+        shutil.copytree(args.gem_source / folder, gem / folder)
     gemspec = gem / "rails_dependency_pruner.gemspec"
-    shutil.copyfile(REPO / gemspec.name, gemspec)
+    shutil.copyfile(args.gem_source / gemspec.name, gemspec)
     source_digest = hashlib.sha256()
     for path in sorted(gem.rglob("*")):
         if path.is_file():
@@ -135,6 +149,7 @@ def main():
     if args.linux_image:
         # Keep the path gem and executable registration across fresh Ruby processes.
         # The deploy image's entrypoint prepares its own production DB; skip it.
+        container_gc = [flag for key, value in gc_env.items() for flag in ("--env", f"{key}={value}")]
         container = subprocess.check_output([
             "docker", "run", "--pull=never", "--rm", "--detach", "--network", "none",
             "--entrypoint", "sleep", "--user", "0:0", "--workdir", str(app),
@@ -142,7 +157,7 @@ def main():
             "--env", "BUNDLE_DEPLOYMENT=0",
             "--env", "SECRET_KEY_BASE_DUMMY=1", "--env", "RAILS_ENV=production",
             "--env", "RACK_ENV=production", "--env", f"PRUNER_WORKLOAD_COVERAGE={COVERAGE}",
-            args.linux_image, "infinity"
+            *container_gc, args.linux_image, "infinity"
         ], text=True).strip()
         atexit.register(subprocess.run, ["docker", "rm", "-f", container],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -154,7 +169,7 @@ def main():
             child_env = None
         else:
             command = [*sandbox, str(args.bundle), *cmd]
-            child_env = {**safe_env, **(env or {})}
+            child_env = {**safe_env, **gc_env, **(env or {})}
         result = subprocess.run(command, cwd=app, env=child_env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         logfile = root / (name + ".log")
@@ -263,6 +278,20 @@ def main():
     approved = json.loads((app / PROFILE).read_text())
     if approved["safety"]["production_allowed"] is not True:
         sys.exit("Verifier did not approve production")
+    # Rehearse the same two-file patch that gets reviewed for release. Leave
+    # the previously staged generic boot shim in place and verify its outputs.
+    approved_source = "tmp/approved-profile.json"
+    if args.linux_image:
+        subprocess.run(["docker", "exec", container, "mv", PROFILE, approved_source], check=True)
+    else:
+        (app / PROFILE).rename(app / approved_source)
+    cli("rollout", "rollout", "--app", ".", "--profile", approved_source,
+        "--coverage", COVERAGE, "--patch", "tmp/rollout.patch", "--json")
+    subprocess.run(["git", "apply", "--check", "tmp/rollout.patch"], cwd=app, check=True)
+    subprocess.run(["git", "apply", "tmp/rollout.patch"], cwd=app, check=True)
+    deployed = json.loads((app / PROFILE).read_text())
+    if deployed != approved or (app / "config/pruner_coverage.yml").read_bytes() != (app / COVERAGE).read_bytes():
+        sys.exit("Rollout patch did not recreate the approved profile and coverage")
     cli("approved-requests", "measure", "--app", ".", "--target", "requests", "--runs", str(args.runs),
         "--request-rounds", str(args.request_rounds), "--coverage", COVERAGE, "--profile", PROFILE,
         "--variants", "baseline,production", "--output", "tmp/approved-requests.json")
@@ -306,6 +335,9 @@ def main():
         "tool": approved["tool"],
         "image": args.linux_image,
         "warm_active_record": args.warm_active_record,
+        "ruby_gc_settings": gc_env,
+        "workload_yjit_enabled": {name: sorted({row["yjit_enabled"] for row in rows})
+                                 for name, rows in samples.items()},
         "profile_id": approved["profile_id"],
         "runs": args.runs,
         "request_rounds": args.request_rounds,

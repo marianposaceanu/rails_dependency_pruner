@@ -101,6 +101,7 @@ puts JSON.generate(
   rss_kib: phases.fetch(:after_gc).fetch(:rss_kib),
   phases: phases,
   loaded_features: $LOADED_FEATURES.length,
+  yjit_enabled: RubyVM::YJIT.enabled?,
   cable_engine: Object.const_defined?(:ActionCable) && ActionCable.const_defined?(:Engine),
   text_engine: Object.const_defined?(:ActionText) && ActionText.const_defined?(:Engine),
 )
