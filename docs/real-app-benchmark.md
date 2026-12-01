@@ -66,6 +66,8 @@ A separate allocator experiment found that early `GC.compact` could increase mem
 
 ## Linux preloaded Puma cluster
 
+The measurements below describe the earlier release rehearsal. The v0.5.0 study also measured each server container's peak through 10,305 requests per boot. [Current cluster results and reproduction commands](research/production-puma-0.5.0.md)
+
 The same approved profile ran under Puma 8.0.5 with a preloaded master, two workers, six threads per worker and eight concurrent HTTP clients. Each variant booted three times. The harness compared responses across eight routes across the reviewed hosts, including redirects and normalized response bodies. All 4,998 requests passed, including 4,608 timed requests. Every worker served traffic. All nine production process summaries recorded zero unexpected events.
 
 | Median across three boots | Baseline | Approved production |

@@ -29,7 +29,7 @@ The 5 MiB memory gate passed for the request-only and full workloads. Shadow boo
 
 The rehearsal manifest set a minimum of **83 requests**. The pinned canary served **83 synthetic requests with zero unexpected events**. Approval used that request count. The manifest recorded no elapsed duration. The verifier's default sample threshold is one hour or 10,000 requests when the app supplies no overrides. [Canary sample rules](../../lib/rails_dependency_pruner/coverage_manifest.rb)
 
-This evidence supports a limited production canary. A wider rollout still needs the target release under live traffic, background queue polling, external delivery and peak worker memory. The published cluster measurements used an earlier profile. [Rollout procedure](../rollout.md) · [Two-worker Puma experiment](ruby-performance.md#what-changes-in-a-real-puma-cluster)
+After approval, the same pinned profile served another 35,913 synthetic HTTP requests in nine fresh two-worker Puma clusters. Median peak server memory fell by 28.74 MiB on the longer workload. These results support a limited live canary. A wider rollout still needs the target release's traffic, background queue polling, external delivery and memory during worker replacement. [v0.5.0 cluster results and latency](production-puma-0.5.0.md) · [Rollout procedure](../rollout.md)
 
 ## Repeat with your app
 
