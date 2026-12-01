@@ -187,7 +187,6 @@ module RailsDependencyPruner
         @suffixes[paths] = by_filename
       end
       @lazy_gems = lazy_gems(payload)
-      @loading_lazy_require_paths = Set.new
       @loaded_lazy_require_paths = Set.new
       @disable_eager_load = payload.dig("extreme_boot", "disable_eager_load") == true
       @precompiled_iseq = payload.dig("extreme_boot", "precompiled_iseq") == true
@@ -870,7 +869,6 @@ module RailsDependencyPruner
     end
 
     def after_require(path)
-      install_action_mailbox_mail_ext_lazy_loader! if blocking? && (path == "action_mailbox" || path == "mail")
       install_bundler_require_filter! if blocking? && (path == "bundler" || path == "bundler/setup")
       return unless path.to_s == "rails"
 
@@ -929,75 +927,36 @@ module RailsDependencyPruner
     end
 
     def loading_lazy_require?(path)
-      @loading_lazy_require_paths&.include?(path.to_s)
+      Thread.current[:rails_dependency_pruner_loading_paths]&.include?(path.to_s)
     end
 
     def load_lazy_require!(path)
       normalized = normalize(path).delete_suffix(".rb")
       return false if @loaded_lazy_require_paths&.include?(normalized)
 
-      @loading_lazy_require_paths << normalized
-      require normalized
-      @loaded_lazy_require_paths << normalized
-      record_event({
-        "path" => normalized,
-        "matched_path" => normalized,
-        "operation" => "require",
-        "mode" => @mode,
-        "action" => "loaded_lazy",
-      })
-      true
-    ensure
-      @loading_lazy_require_paths&.delete(normalized)
+      loading = Thread.current[:rails_dependency_pruner_loading_paths] ||= Set.new
+      return false unless loading.add?(normalized)
+
+      begin
+        loaded = require normalized
+        @loaded_lazy_require_paths << normalized
+        if loaded
+          record_event({
+            "path" => normalized,
+            "matched_path" => normalized,
+            "operation" => "require",
+            "mode" => @mode,
+            "action" => "loaded_lazy",
+          })
+        end
+        loaded
+      ensure
+        loading.delete(normalized)
+      end
     end
 
     def install_action_mailbox_mail_ext_lazy_loader!
-      return if @action_mailbox_mail_ext_lazy_loader_installed
-      return unless @lazy_require_paths&.include?("action_mailbox/mail_ext")
-      return unless defined?(::Mail)
-
-      require_path = "action_mailbox/mail_ext"
-      singleton_loader = Module.new do
-        define_method(:from_source) do |*args, **kwargs, &block|
-          RailsDependencyPruner::EarlyBoot.load_lazy_require!(require_path)
-          super(*args, **kwargs, &block)
-        end
-      end
-      ::Mail.singleton_class.prepend(singleton_loader)
-
-      if defined?(::Mail::Message)
-        message_loader = Module.new do
-          %i[
-            bcc_addresses
-            cc_addresses
-            from_address
-            recipients
-            recipients_addresses
-            reply_to_address
-            to_addresses
-            x_forwarded_to_addresses
-            x_original_to_addresses
-          ].each do |method_name|
-            define_method(method_name) do |*args, **kwargs, &block|
-              RailsDependencyPruner::EarlyBoot.load_lazy_require!(require_path)
-              super(*args, **kwargs, &block)
-            end
-          end
-        end
-        ::Mail::Message.prepend(message_loader)
-      end
-
-      if defined?(::Mail::Address)
-        address_loader = Module.new do
-          define_method(:wrap) do |*args, **kwargs, &block|
-            RailsDependencyPruner::EarlyBoot.load_lazy_require!(require_path)
-            super(*args, **kwargs, &block)
-          end
-        end
-        ::Mail::Address.singleton_class.prepend(address_loader)
-      end
-
-      @action_mailbox_mail_ext_lazy_loader_installed = true
+      require_relative "action_mailbox_lazy_loader"
     end
 
     def install_rack_mini_profiler_stub!

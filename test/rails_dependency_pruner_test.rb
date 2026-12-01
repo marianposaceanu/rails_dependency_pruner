@@ -8366,44 +8366,57 @@ class RailsDependencyPrunerTest < Minitest::Test
         },
       ))
 
-      stdout, stderr, status = Open3.capture3(
-        {
-          "RAILS_DEPENDENCY_PRUNER_PROFILE" => profile_path,
-          "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => output_path,
-          "RAILS_DEPENDENCY_PRUNER_MODE" => "boot_prune",
-        },
-        RUBY,
-        "-I#{ROOT.join("lib")}",
-        "-e",
-        <<~RUBY,
-          require "json"
-          require "rails_dependency_pruner/early_boot"
-          require "mail"
-          require "action_mailbox"
+      [[], ["-rmail"]].each do |preload|
+        stdout, stderr, status = Open3.capture3(
+          {
+            "RAILS_DEPENDENCY_PRUNER_PROFILE" => profile_path,
+            "RAILS_DEPENDENCY_PRUNER_EARLY_OUTPUT" => output_path,
+            "RAILS_DEPENDENCY_PRUNER_MODE" => "boot_prune",
+          },
+          RUBY,
+          "-I#{ROOT.join("lib")}",
+          *preload,
+          "-e",
+          <<~RUBY,
+            require "json"
+            require "rails_dependency_pruner/early_boot"
+            require "action_mailbox"
 
-          before = $LOADED_FEATURES.grep(/action_mailbox\\/mail_ext/)
-          message = Mail.from_source("To: replies@example.com\\n\\nhello")
-          recipients = message.recipients
-          after = $LOADED_FEATURES.grep(/action_mailbox\\/mail_ext/)
+            before = $LOADED_FEATURES.grep(/action_mailbox\\/mail_ext/)
+            gate = Queue.new
+            workers = 8.times.map do
+              Thread.new do
+                gate.pop
+                Mail::Address.new("reply@example.com") == Mail::Address.new("reply@example.com")
+              end
+            end
+            workers.size.times { gate << true }
+            equal_addresses = workers.map(&:value)
+            message = Mail.from_source("To: replies@example.com\\n\\nhello")
+            recipients = message.recipients
+            after = $LOADED_FEATURES.grep(/action_mailbox\\/mail_ext/)
 
-          puts JSON.generate(
-            "before_count" => before.length,
-            "after_count" => after.length,
-            "recipients" => recipients,
-          )
-        RUBY
-      )
+            puts JSON.generate(
+              "before_count" => before.length,
+              "after_count" => after.length,
+              "equal_addresses" => equal_addresses,
+              "recipients" => recipients,
+            )
+          RUBY
+        )
 
-      assert status.success?, stderr
+        assert status.success?, stderr
 
-      payload = JSON.parse(stdout)
-      assert_equal 0, payload.fetch("before_count")
-      assert_operator payload.fetch("after_count"), :>, 0
-      assert_equal ["replies@example.com"], payload.fetch("recipients")
+        payload = JSON.parse(stdout)
+        assert_equal 0, payload.fetch("before_count")
+        assert_operator payload.fetch("after_count"), :>, 0
+        assert_equal [true] * 8, payload.fetch("equal_addresses")
+        assert_equal ["replies@example.com"], payload.fetch("recipients")
 
-      early_payload = JSON.parse(File.read(output_path))
-      assert early_payload.fetch("events").any? { |event| event["action"] == "deferred" && event["matched_path"] == "action_mailbox/mail_ext" }
-      assert early_payload.fetch("events").any? { |event| event["action"] == "loaded_lazy" && event["matched_path"] == "action_mailbox/mail_ext" }
+        early_payload = JSON.parse(File.read(output_path))
+        events = early_payload.fetch("events").select { |event| event["matched_path"] == "action_mailbox/mail_ext" }
+        assert_equal %w[deferred loaded_lazy], events.map { |event| event.fetch("action") }
+      end
     end
   end
 
