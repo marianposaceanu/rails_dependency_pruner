@@ -48,6 +48,8 @@ def main():
     parser.add_argument("--linux-image", help="Local Linux image with this application bundle installed")
     parser.add_argument("--no-warm-active-record", dest="warm_active_record", action="store_false",
                         help="Measure the same workload with only --disable-eager-load")
+    parser.add_argument("--warm-router", action="store_true", help="Prepare the Rails route matcher before serving traffic")
+    parser.add_argument("--cache-static-paths", action="store_true", help="Reuse static filenames for reviewed paths")
     parser.add_argument("--gc-growth-factor", type=float, help="RUBY_GC_HEAP_GROWTH_FACTOR for all variants")
     parser.add_argument("--gc-free-slots-goal-ratio", type=float,
                         help="RUBY_GC_HEAP_FREE_SLOTS_GOAL_RATIO for all variants")
@@ -235,6 +237,10 @@ def main():
         "--command", f"bundle exec ruby {workload}")
     def plan(name):
         warm = ["--warm-active-record"] if args.warm_active_record else []
+        if args.warm_router:
+            warm.append("--warm-router")
+        if args.cache_static_paths:
+            warm.append("--cache-static-paths")
         cli(name, "plan", "--app", ".", "--coverage", COVERAGE, "--runtime-evidence", RUNTIME,
             "--disable-eager-load", *warm, "--profile", PROFILE)
         return json.loads((app / PROFILE).read_text())["profile_id"]
