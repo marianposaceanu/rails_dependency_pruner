@@ -5,6 +5,10 @@ require "active_support/core_ext/module/attribute_accessors"
 
 require "zeitwerk"
 loader = Zeitwerk::Loader.for_gem
+loader.inflector.inflect("cli" => "CLI")
+# The engine loads its guards on demand. A host app's eager load must never
+# start the recorder, install early boot hooks, or load the analysis CLI.
+loader.do_not_eager_load(File.join(__dir__, "rails_dependency_pruner"))
 loader.setup
 
 module RailsDependencyPruner
