@@ -1,0 +1,43 @@
+--- a/actionview/lib/action_view/dependency_tracker.rb
++++ b/actionview/lib/action_view/dependency_tracker.rb
+@@ -3,7 +3,8 @@
+ require "concurrent/map"
+ require "action_view/path_set"
+-require "action_view/render_parser"
+-
+-module ActionView
++
++module ActionView
++  autoload :RenderParser, "action_view/render_parser"
++
+   class DependencyTracker # :nodoc:
+     extend ActiveSupport::Autoload
+--- a/railties/lib/rails/test_unit/runner.rb
++++ b/railties/lib/rails/test_unit/runner.rb
+@@ -6,8 +6,9 @@
+ require "active_support/core_ext/module/attribute_accessors"
+ require "active_support/core_ext/range"
+-require "rails/test_unit/test_parser"
+-
+-module Rails
++
++module Rails
+   module TestUnit
++    autoload :TestParser, "rails/test_unit/test_parser"
++
+     class InvalidTestError < ArgumentError
+       def initialize(path, suggestion)
+--- a/railties/lib/rails/application/configuration.rb
++++ b/railties/lib/rails/application/configuration.rb
+@@ -7,7 +7,8 @@
+ require "active_support/configuration_file"
+ require "rails/engine/configuration"
+-require "rails/source_annotation_extractor"
+-
+-module Rails
++
++module Rails
++  autoload :SourceAnnotationExtractor, "rails/source_annotation_extractor"
++
+   class Application
+     class Configuration < ::Rails::Engine::Configuration
