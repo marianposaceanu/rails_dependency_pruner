@@ -144,6 +144,7 @@ module RailsDependencyPruner
       @loading_lazy_require_paths = Set.new
       @loaded_lazy_require_paths = Set.new
       @disable_eager_load = payload.dig("extreme_boot", "disable_eager_load") == true
+      @warm_active_record = payload.dig("extreme_boot", "warm_active_record") == true
       @config_namespace_stubs = config_namespace_stubs(payload)
       @lazy_constant_policies = lazy_constant_policies(payload)
       @expected_events = expected_events(payload)
@@ -1111,10 +1112,12 @@ module RailsDependencyPruner
       return if @no_eager_load_railtie_installed
       return unless defined?(::Rails::Railtie)
 
+      warm_active_record = @warm_active_record
       railtie = Class.new(::Rails::Railtie) do
         initializer "rails_dependency_pruner.no_eager_load", before: :eager_load! do |application|
           application.config.eager_load = false
         end
+        config.after_initialize { ::ActiveRecord::Base } if warm_active_record
       end
       const_set(:NoEagerLoadRailtie, railtie) unless const_defined?(:NoEagerLoadRailtie, false)
       @no_eager_load_railtie_installed = true

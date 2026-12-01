@@ -70,6 +70,13 @@ module RailsDependencyPruner
       )
       boot_plan_payload = boot_plan&.to_h || {}
       extreme_boot_payload = normalize_extreme_boot(extreme_boot)
+      if extreme_boot_payload["warm_active_record"]
+        retained = Array(boot_plan_payload["required_frameworks"]).include?("activerecord")
+        raise ArgumentError, "--warm-active-record requires a plan retaining Active Record" unless retained
+        if !extreme_boot_payload.fetch("disable_eager_load")
+          raise ArgumentError, "--warm-active-record requires --disable-eager-load"
+        end
+      end
       lazy_gem_policies = structured_lazy_gems(extreme_boot_payload.fetch("lazy_gems"))
       safety_overrides = context.safety_overrides_context
       payload = {
@@ -156,13 +163,15 @@ module RailsDependencyPruner
       lazy_require_paths = Array(extreme_boot[:lazy_require_paths] || extreme_boot["lazy_require_paths"]).map(&:to_s).reject(&:empty?).uniq.sort
       lazy_gems = Array(extreme_boot[:lazy_gems] || extreme_boot["lazy_gems"]).map(&:to_s).reject(&:empty?).uniq.sort
 
-      {
+      settings = {
         "disable_eager_load" => disable_eager_load == true,
         "skip_railties" => skip_railties,
         "lazy_require_paths" => lazy_require_paths,
         "lazy_gems" => lazy_gems,
         "config_namespace_stubs" => skip_railties.filter_map { |railtie| EXTREME_CONFIG_NAMESPACES[railtie] }.uniq.sort,
       }
+      settings["warm_active_record"] = true if extreme_boot[:warm_active_record] || extreme_boot["warm_active_record"]
+      settings
     end
 
     private_class_method :normalize_extreme_boot

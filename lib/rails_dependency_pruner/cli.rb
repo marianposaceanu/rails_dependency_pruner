@@ -876,6 +876,7 @@ module RailsDependencyPruner
       def extreme_boot_options(options)
         {
           disable_eager_load: options.fetch(:disable_eager_load, false),
+          warm_active_record: options.fetch(:warm_active_record, false),
           skip_railties: options.fetch(:skip_railties, []),
           lazy_require_paths: options.fetch(:lazy_require_paths, []),
           lazy_gems: options.fetch(:lazy_gems, []),

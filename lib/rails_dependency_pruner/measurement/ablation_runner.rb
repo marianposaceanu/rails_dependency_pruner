@@ -204,6 +204,9 @@ module RailsDependencyPruner
             case transform_id
             when "disable_eager_load"
               payload.fetch("extreme_boot")["disable_eager_load"] = true
+              if source_profile.payload.dig("extreme_boot", "warm_active_record")
+                payload.fetch("extreme_boot")["warm_active_record"] = true
+              end
             when "stub:rack_mini_profiler"
               append_extreme(payload, "lazy_gems", "rack-mini-profiler")
             when "stub:active_storage_vips_analyzer"

@@ -7349,6 +7349,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         "--profile",
         profile_path,
         "--disable-eager-load",
+        "--warm-active-record",
         "--skip-railties",
         "action_mailbox/engine,active_storage/engine",
         "--lazy-requires",
@@ -7363,6 +7364,7 @@ class RailsDependencyPrunerTest < Minitest::Test
 
       payload = JSON.parse(stdout)
       assert_equal true, payload.dig("extreme_boot", "disable_eager_load")
+      assert_equal true, payload.dig("extreme_boot", "warm_active_record")
       assert_equal %w[action_mailbox/engine active_storage/engine], payload.dig("extreme_boot", "skip_railties")
       assert_equal ["action_mailbox/mail_ext"], payload.dig("extreme_boot", "lazy_require_paths")
       assert_equal %w[faker pdf-reader ruby-vips], payload.dig("extreme_boot", "lazy_gems")
