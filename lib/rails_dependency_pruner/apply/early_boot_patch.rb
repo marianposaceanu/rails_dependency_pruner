@@ -3,6 +3,8 @@
 require "fileutils"
 require "pathname"
 
+require_relative "unified_diff"
+
 module RailsDependencyPruner
   module Apply
     class EarlyBootPatch
@@ -47,7 +49,7 @@ module RailsDependencyPruner
           @status ||= begin
             raise ArgumentError, "#{TARGET} does not exist" unless path.file?
 
-            if lines.any? { |line| line.include?(SHIM_REQUIRE) }
+            if lines.any? { |line| line.match?(/\A\s*require\s+["']rails_dependency_pruner\/early_boot["']/) }
               "already_installed"
             elsif bundler_line_index
               "patch_available"
@@ -67,26 +69,14 @@ module RailsDependencyPruner
         end
 
         def insertion_patch
-          line_number = bundler_line_index + 2
-
-          [
-            "--- a/#{TARGET}",
-            "+++ b/#{TARGET}",
-            "@@ -#{line_number},0 +#{line_number},1 @@",
-            "+#{shim_line}",
-            "",
-          ].join("\n")
+          updated = File.readlines(path)
+          updated[bundler_line_index] = updated[bundler_line_index].chomp + "\n"
+          updated.insert(bundler_line_index + 1, shim_line + "\n")
+          UnifiedDiff.for_file(TARGET, path, updated.join)
         end
 
         def no_change_patch(message)
-          [
-            "--- a/#{TARGET}",
-            "+++ b/#{TARGET}",
-            "@@ -1,0 +1,2 @@",
-            "+# rails_dependency_pruner: #{message}",
-            "+# no early-boot shim patch generated",
-            "",
-          ].join("\n")
+          "# no early-boot shim patch generated: #{message}\n"
         end
 
         def shim_line

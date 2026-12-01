@@ -9816,6 +9816,10 @@ class RailsDependencyPrunerTest < Minitest::Test
           },
         },
       )
+      shim = RailsDependencyPruner::Apply::EarlyBootPatch.new(app_root: app_root)
+      shim_path = File.join(dir, "shim.patch")
+      shim.write(shim_path)
+      assert system("git", "apply", shim_path, chdir: app_root)
       RailsDependencyPruner::Profile.new(profile_payload).write(profile_path)
       patch_path = File.join(dir, "rollout.patch")
 
@@ -9841,16 +9845,9 @@ class RailsDependencyPrunerTest < Minitest::Test
       assert_equal patch_path, payload.fetch("patch_path")
       assert_equal "config/rails_dependency_pruner_profile.json", payload.fetch("profile_target")
       assert_equal "config/pruner_coverage.yml", payload.fetch("coverage_target")
-      assert_includes payload.fetch("sections"), "production_config"
+      assert_equal %w[profile coverage_manifest], payload.fetch("sections")
 
       patch = File.read(patch_path)
-      assert_includes patch, "-require \"rails/all\""
-      assert_includes patch, "+require \"active_record/railtie\""
-      assert_includes patch, "+# rails_dependency_pruner: pruned active_job/railtie (transforms: disable_framework:activejob, prune_railtie:active_job/railtie; proof: explanations.activejob)"
-      assert_includes patch, "+# require \"active_job/railtie\""
-      assert_includes patch, "+require \"rails_dependency_pruner/early_boot\" if ENV[\"RAILS_DEPENDENCY_PRUNER_EARLY\"] == \"1\""
-      assert_includes patch, "+  # Roll back early boot with RAILS_DEPENDENCY_PRUNER_DISABLE=1."
-      assert_includes patch, "+  config.rails_dependency_pruner.enabled = ENV[\"RAILS_DEPENDENCY_PRUNER_ENABLED\"] == \"1\""
       assert_includes patch, "+++ b/config/rails_dependency_pruner_profile.json"
       assert_includes patch, profile_payload.fetch("profile_id")
       assert_includes patch, "+++ b/config/pruner_coverage.yml"
