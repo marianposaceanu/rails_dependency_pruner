@@ -4,8 +4,12 @@ Each experiment names its control, Ruby and Rails versions, workload and sample 
 
 | Question | Where to start |
 | --- | --- |
+| How much does a Rails-only change save during worker replacement? | [Active Record SQLite helpers, matched RSS and 82,440 HTTP requests](rails-worker-replacement.md) · [Adapter behavior and delegation memory](active-record-ddl-loading.md) |
+| Should Puma's master load models or generate their attribute methods? | [Three configurations, 343 methods and 92,745 checked HTTP requests](rails-worker-replacement.md#does-generating-model-methods-before-fork-help) |
+| Are Action View's date selector and the route inspector worth deferring? | [Forty fresh processes, Ruby object storage and RSS](view-and-inspector-loading.md) |
+| Does deferred Action Mailbox work when Rails loads before Mail? | [The v0.5.1 boot-order, address equality and concurrency fix](action-mailbox-first-use.md) |
 | Is v0.5.0 ready for a production canary? | [Peak server memory, latency and outstanding live checks](production-puma-0.5.0.md) |
-| Can this Rails process fit in 100 MB? | [The 98.72 MB custom image, busy workers and cold-feature costs](on-demand-lexers-and-parsers.md) · [Five configurations using stock dependencies](100mb-rss.md) |
+| Can this Rails process fit in 100 MB? | [The 98.03 MB custom image and worker replacement](rails-worker-replacement.md) · [Cold-feature costs](on-demand-lexers-and-parsers.md) · [Five configurations using stock dependencies](100mb-rss.md) |
 | What stays in memory during the first HTTP requests? | [Six worker traces, the VM table and Rouge's interned strings](worker-memory-ownership.md) · [Worker growth after 129 and 10,305 requests](100mb-rss.md#when-do-workers-cross-100-mb) |
 | How much throughput does YJIT buy with the allocator and GC fixed? | [Four paired Puma comparisons and the cost per process](worker-memory-ownership.md#how-much-speed-does-yjit-buy-on-the-same-small-heap) |
 | Does compiling an isolated Rails method with Spinel save memory? | [Rails behavior checks, native calls and 12 paired RSS measurements](spinel-template-path.md) |
