@@ -5,6 +5,9 @@ module RailsDependencyPruner
     class AblationReport
       GC_STAT_COLUMNS = {
         "heap_live_slots" => "heap live slots",
+        "time" => "GC time (ms)",
+        "minor_gc_count" => "minor collections",
+        "major_gc_count" => "major collections",
         "total_allocated_objects" => "total allocated objects",
         "old_objects" => "old objects",
         "malloc_increase_bytes" => "malloc increase bytes",

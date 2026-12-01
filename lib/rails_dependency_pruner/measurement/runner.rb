@@ -4,6 +4,7 @@ require "json"
 require "open3"
 require "tmpdir"
 
+require_relative "memory_probe"
 require_relative "../coverage_manifest"
 require_relative "../profile"
 
@@ -12,11 +13,6 @@ module RailsDependencyPruner
     class Runner
       BOOT_SCRIPT = <<~'RUBY'
         require "json"
-        boot_modes = %w[shadow boot_prune canary production]
-        if boot_modes.include?(ENV["RAILS_DEPENDENCY_PRUNER_MODE"]) ||
-            boot_modes.include?(ENV["RAILS_DEPENDENCY_PRUNER_MEASURE_VARIANT"])
-          require "rails_dependency_pruner/early_boot"
-        end
         require "rails_dependency_pruner/measurement/memory_probe"
 
         CONFIG_NAMESPACES = {
@@ -32,10 +28,6 @@ module RailsDependencyPruner
 
         def measure_target
           ENV["RAILS_DEPENDENCY_PRUNER_MEASURE_TARGET"].to_s
-        end
-
-        def request_paths
-          JSON.parse(ENV.fetch("RAILS_DEPENDENCY_PRUNER_MEASURE_REQUEST_PATHS", "[]"))
         end
 
         def monotonic_ms
@@ -120,11 +112,17 @@ module RailsDependencyPruner
         end
 
         app_root = ARGV.fetch(0)
+        probe = RailsDependencyPruner::Measurement::MemoryProbe
+        GC.measure_total_time = true if GC.respond_to?(:measure_total_time=)
+        gc_before_boot = probe.gc_counters
+        boot_started_ms = monotonic_ms
+        if %w[shadow boot_prune canary production].include?(ENV["RAILS_DEPENDENCY_PRUNER_MODE"])
+          require "rails_dependency_pruner/early_boot"
+        end
         skipped = skipped_railties
         install_skip_require!(skipped)
         install_config_namespace_stubs!(skipped)
 
-        boot_started_ms = monotonic_ms
         if measure_target == "application"
           require File.join(app_root, "config/application")
         else
@@ -139,38 +137,33 @@ module RailsDependencyPruner
         boot_finished_ms = monotonic_ms
 
         if measure_target == "requests"
-          require "rack/mock"
-          request = Rack::MockRequest.new(Rails.application)
-          requests = request_paths.map do |path|
-            request_started_ms = monotonic_ms
-            response = request.get(path, "HTTP_HOST" => "example.org", "HTTPS" => "on")
-            duration_ms = monotonic_ms - request_started_ms
-            {
-              "path" => path,
-              "status" => response.status,
-              "bytes" => response.body.bytesize,
-              "location" => response["Location"],
-              "duration_ms" => round_ms(duration_ms),
-            }.compact
-          rescue => error
-            duration_ms = monotonic_ms - request_started_ms if request_started_ms
-            {
-              "path" => path,
-              "error" => error.class.name,
-              "message" => error.message,
-              "duration_ms" => round_ms(duration_ms),
-            }
+          require "rails_dependency_pruner/runtime/request_workload"
+          entries = JSON.parse(ENV.fetch("RAILS_DEPENDENCY_PRUNER_MEASURE_REQUESTS"))
+          rounds = Integer(ENV.fetch("RAILS_DEPENDENCY_PRUNER_REQUEST_ROUNDS"))
+          workload = RailsDependencyPruner::Runtime::RequestWorkload.new(Rails.application)
+          requests = []
+          gc_after_warmup = nil
+          rounds.times do |round|
+            gc_after_warmup = probe.gc_counters if round == 1
+            entries.each { |entry| requests << workload.call(entry) }
           end
         end
 
         Process.warmup if measure_variant == "process_warmup" && Process.respond_to?(:warmup)
 
-        GC.start
-        snapshot = RailsDependencyPruner::Measurement::MemoryProbe.snapshot
+        gc_finished = probe.gc_counters
+        snapshot = probe.collect_and_snapshot
+        snapshot["workload_gc"] = probe.counter_change(gc_before_boot, gc_finished)
+        if gc_after_warmup
+          count = entries.length * (rounds - 1)
+          snapshot["warmed_request_count"] = count
+          warm_gc = probe.counter_change(gc_after_warmup, gc_finished)
+          snapshot["warmed_gc_per_request"] = warm_gc.transform_values { |value| value.fdiv(count) }
+        end
         snapshot["boot_time_ms"] = round_ms(boot_finished_ms - boot_started_ms)
         if measure_target == "requests"
           request_durations = requests.filter_map { |entry| entry["duration_ms"] }
-          warmed_request_durations = request_durations.drop(1)
+          warmed_request_durations = request_durations.drop(rounds > 1 ? entries.size : 1)
           snapshot["requests"] = requests
           snapshot["first_request_duration_ms"] = request_durations.first
           snapshot["request_duration_ms_p50"] = percentile(request_durations, 50)
@@ -186,10 +179,11 @@ module RailsDependencyPruner
       TARGETS = %w[application environment requests].freeze
 
       attr_reader :app_root, :variants, :runs, :profile_path, :target, :skip_railties, :request_paths,
-        :variant_profile_paths, :process_memory_details, :object_memory, :coverage_path
+        :variant_profile_paths, :process_memory_details, :object_memory, :coverage_path, :request_rounds
 
-      def initialize(app_root:, variants:, runs:, profile_path: nil, coverage_path: nil, target: "application", skip_railties: [], request_paths: [], variant_profile_paths: {}, process_memory_details: false, object_memory: false)
+      def initialize(app_root:, variants:, runs:, profile_path: nil, coverage_path: nil, target: "application", skip_railties: [], request_paths: [], request_rounds: 1, variant_profile_paths: {}, process_memory_details: false, object_memory: false)
         @app_root = File.expand_path(app_root)
+        @request_rounds = request_rounds
         @variants = variants
         @runs = runs
         @profile_path = profile_path && File.expand_path(profile_path)
@@ -205,8 +199,10 @@ module RailsDependencyPruner
       end
 
       def run
-        results = variants.to_h do |variant|
-          [variant, run_variant(variant)]
+        results = variants.to_h { |variant| [variant, []] }
+        runs.times do |round|
+          order = variants.rotate(round)
+          order.each { |variant| results.fetch(variant) << run_once(variant) }
         end
 
         report = {
@@ -216,6 +212,8 @@ module RailsDependencyPruner
           "runs" => results,
           "deltas" => deltas(results),
         }
+        report["savings"] = savings(report.fetch("variants"))
+        report["request_rounds"] = request_rounds if target == "requests"
         report["process_memory_details"] = true if process_memory_details
         report["object_memory"] = true if object_memory
         report["request_paths"] = request_paths if target == "requests"
@@ -231,10 +229,9 @@ module RailsDependencyPruner
           coverage_manifest&.request_entries&.map { |entry| entry.fetch("path") }&.uniq || []
         end
 
-        def run_variant(variant)
-          runs.times.map do
-            run_once(variant)
-          end
+        def request_entries
+          reviewed = Array(coverage_manifest&.request_entries).group_by { |entry| entry.fetch("path") }
+          request_paths.flat_map { |path| reviewed.fetch(path) { [{ "method" => "GET", "path" => path }] } }
         end
 
         def run_once(variant)
@@ -333,9 +330,21 @@ module RailsDependencyPruner
             env["RACK_ENV"] = coverage_rails_env
           end
           env["RAILS_DEPENDENCY_PRUNER_MEASURE_SKIP_RAILTIES"] = skip_railties.join(",") if skip_railties_variant?(variant)
-          env["RAILS_DEPENDENCY_PRUNER_MEASURE_REQUEST_PATHS"] = JSON.generate(request_paths) if target == "requests"
+          if target == "requests"
+            env["RAILS_DEPENDENCY_PRUNER_MEASURE_REQUESTS"] = JSON.generate(request_entries)
+            env["RAILS_DEPENDENCY_PRUNER_REQUEST_ROUNDS"] = request_rounds.to_s
+          end
           env["BUNDLE_GEMFILE"] = File.join(app_root, "Gemfile") if File.exist?(File.join(app_root, "Gemfile"))
-          return env unless selected_profile_path
+          active_profile = variant_profile_path || %w[shadow boot_prune canary production].include?(variant)
+          env.merge!(
+            "RAILS_DEPENDENCY_PRUNER_DISABLE" => active_profile ? nil : "1",
+            "RAILS_DEPENDENCY_PRUNER_MODE" => nil,
+            "RAILS_DEPENDENCY_PRUNER_ENABLED" => nil,
+            "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => nil,
+            "RAILS_DEPENDENCY_PRUNER_PROFILE" => nil,
+            "RAILS_DEPENDENCY_PRUNER_EARLY" => active_profile ? "1" : nil,
+          )
+          return env if selected_profile_path.nil? || !active_profile
 
           env["RAILS_DEPENDENCY_PRUNER_PROFILE"] = selected_profile_path
           if %w[shadow boot_prune canary production].include?(variant)
@@ -385,14 +394,17 @@ module RailsDependencyPruner
 
         def summarize_variants(results)
           results.to_h do |variant, runs|
-            successful = runs.select { |run| run["status"] == "ok" }
-            [variant, summarize(successful)]
+            [variant, summarize(runs)]
           end
         end
 
         def summarize(runs)
-          runs = runs.select { |run| run["status"] == "ok" }
-          return { "status" => "error", "successful_runs" => 0 } if runs.empty?
+          successful = runs.count do |run|
+            run["status"] == "ok" && Array(run["requests"]).none? { |request| request["error"] }
+          end
+          if successful.zero? || successful != runs.length
+            return { "status" => "error", "successful_runs" => successful, "failed_runs" => runs.length - successful }
+          end
 
           summary = {
             "status" => "ok",
@@ -407,6 +419,9 @@ module RailsDependencyPruner
             "object_counts_median" => summarize_numeric_hash(runs, "object_counts"),
             "gc_heap_live_slots_median" => median(runs.map { |run| run.fetch("gc_heap_live_slots") }),
           }
+          %w[workload_gc full_gc warmed_gc_per_request].each do |key|
+            summary["#{key}_median"] = summarize_numeric_hash(runs, key) if runs.all? { |run| run.key?(key) }
+          end
           gc_stat = summarize_numeric_hash(runs, "gc_stat")
           unless gc_stat.empty?
             summary["gc_stat_median"] = gc_stat
@@ -434,6 +449,36 @@ module RailsDependencyPruner
           event_counts = summarize_event_counts(runs)
           summary.merge!(event_counts) unless event_counts.empty?
           summary
+        end
+
+        # Positive numbers always mean the candidate used less than baseline.
+        def savings(summaries)
+          baseline = summaries["baseline"]
+          return {} if baseline.nil? || baseline["status"] != "ok"
+
+          summaries.each_with_object({}) do |(variant, summary), result|
+            next if variant == "baseline" || summary["status"] != "ok"
+
+            rss = baseline.fetch("rss_kb_median") - summary.fetch("rss_kb_median")
+            saved = {
+              "rss_kb" => rss,
+              "rss_percent" => (rss * 100.0 / baseline.fetch("rss_kb_median")).round(3),
+              "live_objects" => baseline.fetch("gc_heap_live_slots_median") - summary.fetch("gc_heap_live_slots_median"),
+            }
+            if baseline["workload_gc_median"] && summary["workload_gc_median"]
+              candidate_gc = summary.fetch("workload_gc_median")
+              baseline_gc = baseline.fetch("workload_gc_median")
+              saved.merge!(MemoryProbe.counter_change(candidate_gc, baseline_gc))
+            end
+            if baseline["warmed_gc_per_request_median"] && summary["warmed_gc_per_request_median"]
+              warm_base = baseline.fetch("warmed_gc_per_request_median")
+              warm_candidate = summary.fetch("warmed_gc_per_request_median")
+              saved["projected_per_1000_warm_requests"] = warm_base.to_h do |key, value|
+                [key, ((value - warm_candidate.fetch(key)) * 1000).round(3)]
+              end
+            end
+            result[variant] = saved
+          end
         end
 
         def deltas(results)

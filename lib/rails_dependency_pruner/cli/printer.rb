@@ -167,7 +167,19 @@ module RailsDependencyPruner
 
         report.fetch("variants").each do |variant, summary|
           puts "#{variant}: #{summary.fetch("status")}"
-          next unless summary.fetch("status") == "ok"
+          if summary.fetch("status") == "error"
+            failed = report.fetch("runs").fetch(variant).find do |run|
+              run["status"] != "ok" || Array(run["requests"]).any? { |request| request["error"] }
+            end
+            request = Array(failed&.fetch("requests", nil)).find { |entry| entry["error"] }
+            if request
+              puts "  #{request["method"]} #{request["path"]} failed: #{request["error"]}"
+            elsif failed
+              puts "  #{failed["stderr"].to_s.lines.first.to_s.strip}"
+            end
+            puts "  Failed runs: #{summary.fetch("failed_runs")}"
+            next
+          end
 
           puts "  RSS median: #{summary.fetch("rss_kb_median")} KB"
           puts "  Events: #{summary.fetch("events_count")}" if summary.key?("events_count")
@@ -175,20 +187,22 @@ module RailsDependencyPruner
           puts "  Rails loaded features median: #{summary.fetch("rails_loaded_features_median")}"
           puts "  GC live slots median: #{summary.fetch("gc_heap_live_slots_median")}"
           puts "  GC total allocated objects median: #{summary.fetch("gc_total_allocated_objects_median")}" if summary.key?("gc_total_allocated_objects_median")
-          framework_features = summary.fetch("rails_loaded_features_by_framework_median", {})
-          unless framework_features.empty?
-            puts "  Rails features by framework:"
-            framework_features.each do |framework, count|
-              puts "    #{framework}: #{count}"
-            end
+          if (gc = summary["full_gc_median"])
+            puts "  Final full GC freed #{gc.fetch("freed_objects")} objects in #{gc.fetch("elapsed_ms")} ms (RSS change #{gc.fetch("rss_change_kb")} KiB)"
           end
-        end
+          saved = report.dig("savings", variant)
+          next unless saved
 
-        unless report.fetch("deltas").empty?
-          puts
-          puts "Deltas vs baseline:"
-          report.fetch("deltas").each do |variant, delta|
-            puts "  #{variant}: #{delta}"
+          puts format("  Saved vs baseline: %.2f MiB RSS (%+.2f%%), %g retained objects",
+            saved.fetch("rss_kb") / 1024.0, saved.fetch("rss_percent"), saved.fetch("live_objects"))
+          if saved.key?("allocated_objects")
+            puts format("  Workload savings: %g allocations, %g collections (%g major, %g minor), %.3f ms GC time",
+              saved.fetch("allocated_objects"), saved.fetch("collections"), saved["major_collections"].to_f,
+              saved["minor_collections"].to_f, saved["gc_time_ms"].to_f)
+          end
+          if (estimate = saved["projected_per_1000_warm_requests"])
+            puts format("  Per 1,000 similar warm requests (projected): %g fewer allocations, %g fewer collections, %.3f ms GC time saved",
+              estimate.fetch("allocated_objects"), estimate.fetch("collections"), estimate.fetch("gc_time_ms"))
           end
         end
 

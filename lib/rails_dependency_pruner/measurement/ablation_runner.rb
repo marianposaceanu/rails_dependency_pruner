@@ -26,13 +26,14 @@ module RailsDependencyPruner
       attr_reader :app_root, :profile_path, :coverage_path, :runs, :target, :request_paths,
         :process_memory_details, :object_memory
 
-      def initialize(app_root:, profile_path:, coverage_path: nil, runs: 5, target: "application", request_paths: [], process_memory_details: false, object_memory: false)
+      def initialize(app_root:, profile_path:, coverage_path: nil, runs: 5, target: "application", request_paths: [], request_rounds: 1, process_memory_details: false, object_memory: false)
         @app_root = File.expand_path(app_root)
         @profile_path = File.expand_path(profile_path)
         @coverage_path = coverage_path && File.expand_path(coverage_path)
         @runs = runs
         @target = target
         @request_paths = Array(request_paths)
+        @request_rounds = request_rounds
         @process_memory_details = process_memory_details == true
         @object_memory = object_memory == true
       end
@@ -48,6 +49,7 @@ module RailsDependencyPruner
             coverage_path: coverage_path,
             target: target,
             request_paths: request_paths,
+            request_rounds: @request_rounds,
             variant_profile_paths: profile_paths,
             process_memory_details: process_memory_details,
             object_memory: object_memory,

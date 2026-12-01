@@ -246,6 +246,7 @@ module RailsDependencyPruner
           runs: options.fetch(:runs),
           target: options.fetch(:target),
           request_paths: options.fetch(:request_paths),
+          request_rounds: options.fetch(:request_rounds),
           process_memory_details: options.fetch(:process_memory_details),
           object_memory: options.fetch(:object_memory),
         ).run
@@ -262,13 +263,14 @@ module RailsDependencyPruner
         if options.fetch(:json)
           puts JSON.pretty_generate(report)
         else
+          printer.measurement(report, output_path: nil)
           puts "Ablation variants: #{report.fetch("variants").length}"
           puts "Source profile: #{report.dig("source_profile", "profile_id") || "(no id)"}"
           puts "Report written to: #{options[:output_path]}" if options[:output_path]
           puts "Markdown written to: #{options[:markdown_path]}" if options[:markdown_path]
         end
 
-        0
+        report.fetch("variants").values.all? { |variant| variant["status"] == "ok" } ? 0 : 1
       end
 
       def run_measure_boot
@@ -282,6 +284,7 @@ module RailsDependencyPruner
           target: options.fetch(:target),
           skip_railties: options.fetch(:skip_railties),
           request_paths: options.fetch(:request_paths),
+          request_rounds: options.fetch(:request_rounds),
           process_memory_details: options.fetch(:process_memory_details),
           object_memory: options.fetch(:object_memory),
         ).run
@@ -305,7 +308,7 @@ module RailsDependencyPruner
           )
         end
 
-        0
+        report.fetch("variants").values.all? { |variant| variant["status"] == "ok" } ? 0 : 1
       end
 
       def run_plan

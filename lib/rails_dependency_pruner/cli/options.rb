@@ -462,8 +462,9 @@ module RailsDependencyPruner
           app_root: nil,
           profile_path: nil,
           coverage_path: nil,
-          variants: %w[baseline],
+          variants: nil,
           runs: 5,
+          request_rounds: 1,
           target: "application",
           skip_railties: [],
           request_paths: [],
@@ -481,6 +482,7 @@ module RailsDependencyPruner
           parser.on("--coverage PATH", "Coverage manifest for measurement metadata and Rails env") { |path| options[:coverage_path] = path }
           parser.on("--variants NAMES", "Comma-separated variant names") { |names| options[:variants] = split_csv(names) }
           parser.on("--runs N", Integer, "Runs per variant") { |runs| options[:runs] = runs }
+          parser.on("--request-rounds N", Integer, "Replay the request workload N times per process") { |n| options[:request_rounds] = n }
           parser.on("--target NAME", "Measure target: application, environment, or requests") { |target| options[:target] = target }
           parser.on("--skip-railties PATHS", "Comma-separated railties for skip_railties variants") { |paths| options[:skip_railties] = split_csv(paths) }
           parser.on("--request-paths PATHS", "Comma-separated paths for --target requests") { |paths| options[:request_paths] = split_csv(paths) }
@@ -506,7 +508,15 @@ module RailsDependencyPruner
           options[:coverage_path] = input_path(options.fetch(:app_root), options.fetch(:coverage_path))
           raise ArgumentError, "--coverage does not exist" unless File.exist?(options.fetch(:coverage_path))
         end
+        raise ArgumentError, "--request-rounds must be positive" unless options.fetch(:request_rounds).positive?
         raise ArgumentError, "--runs must be positive" unless options.fetch(:runs).positive?
+        options[:variants] ||= options[:profile_path] ? %w[baseline boot_prune] : %w[baseline]
+        variants = options.fetch(:variants)
+        supported = %w[baseline shadow boot_prune canary production no_eager_load skip_railties no_eager_load_skip_railties process_warmup]
+        unknown = variants - supported
+        raise ArgumentError, "Unknown measurement variants: #{unknown.join(", ")}" if unknown.any?
+        needs_profile = (variants & %w[shadow boot_prune canary production]).any?
+        raise ArgumentError, "Profile measurement requires --profile" if needs_profile && !options[:profile_path]
         raise ArgumentError, "--variants must not be empty" if options.fetch(:variants).empty?
         raise ArgumentError, "--target must be application, environment, or requests" unless Measurement::Runner::TARGETS.include?(options.fetch(:target))
         if options.fetch(:target) == "requests" && options.fetch(:request_paths).empty? && options[:coverage_path]
@@ -528,6 +538,7 @@ module RailsDependencyPruner
           profile_path: nil,
           coverage_path: nil,
           runs: 5,
+          request_rounds: 1,
           target: "application",
           request_paths: [],
           process_memory_details: false,
@@ -543,6 +554,7 @@ module RailsDependencyPruner
           parser.on("--profile PATH", "Approved/source profile to ablate") { |path| options[:profile_path] = path }
           parser.on("--coverage PATH", "Coverage manifest used to approve the profile") { |path| options[:coverage_path] = path }
           parser.on("--runs N", Integer, "Runs per variant") { |runs| options[:runs] = runs }
+          parser.on("--request-rounds N", Integer, "Replay the request workload N times per process") { |n| options[:request_rounds] = n }
           parser.on("--target NAME", "Measure target: application, environment, or requests") { |target| options[:target] = target }
           parser.on("--request-paths PATHS", "Comma-separated paths for --target requests") { |paths| options[:request_paths] = split_csv(paths) }
           parser.on("--process-memory-details", "Collect platform-specific memory details such as macOS physical footprint") { options[:process_memory_details] = true }
@@ -566,6 +578,7 @@ module RailsDependencyPruner
           options[:coverage_path] = input_path(options.fetch(:app_root), options.fetch(:coverage_path))
           raise ArgumentError, "--coverage does not exist" unless File.exist?(options.fetch(:coverage_path))
         end
+        raise ArgumentError, "--request-rounds must be positive" unless options.fetch(:request_rounds).positive?
         raise ArgumentError, "--runs must be positive" unless options.fetch(:runs).positive?
         raise ArgumentError, "--target must be application, environment, or requests" unless Measurement::Runner::TARGETS.include?(options.fetch(:target))
         if options.fetch(:target) == "requests" && options.fetch(:request_paths).empty? && options[:coverage_path]

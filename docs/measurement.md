@@ -10,6 +10,30 @@ RSS is the hard process number. The Rails and Ruby buckets are attribution
 signals. They explain where the win probably came from, but they are not
 byte-exact ownership by framework.
 
+## Reading savings
+
+Run `measure --app . --profile config/rails_dependency_pruner_profile.json
+--coverage config/pruner_coverage.yml --target requests --runs 5 --request-rounds 10`.
+Each variant starts a fresh process for each run. Run order rotates across variants.
+The `savings` object compares medians. Positive values mean the candidate used
+less, negative values mean it used more.
+
+| JSON field | What it measures |
+| --- | --- |
+| `savings.<variant>.rss_kb` | Resident KiB saved after a full collection. |
+| `live_objects` | Ruby live heap slots saved after that collection. |
+| `allocated_objects`, `collections`, `gc_time_ms` | Allocations, GC cycles and milliseconds of GC time saved during boot and the workload, before the final forced collection. |
+| `variants.<variant>.full_gc_median` | Objects freed, elapsed milliseconds, and signed RSS change across one measured full collection. Ruby can reuse freed slots while retaining their pages. |
+| `savings.<variant>.projected_per_1000_warm_requests` | Estimated difference in allocations, collections and GC time for 1,000 requests with the same mix. Computed from rounds after the first. Short samples can contain zero collections. |
+
+A reviewed request entry can specify `method`, `host`, `path`, `expected_status`,
+`body_contains` and `location`. A status from 200 through 399 is accepted by
+default. Set an expected status for intentional 4xx responses. Use the app's
+authenticated integration workload for sessions, uploads and background jobs.
+With multiple rounds, warmed latency excludes the entire first round. GC time
+and RSS are per-process measures. Evaluate clustered deployments with the
+configured worker count and proportional memory (PSS).
+
 ## measure
 
 Compare a baseline boot with a profiled variant:
@@ -75,6 +99,9 @@ A coverage manifest can define a profile-level memory policy:
 memory_policy:
   min_total_savings_mib: 20
   min_total_savings_percent: 10
+  min_allocated_objects_saved: 1000
+  min_live_objects_saved: 500
+  min_gc_time_saved_ms: 2
   min_transform_savings_mib: 2
   max_first_request_latency_regression_ms: 100
   max_warmed_p95_latency_regression_percent: 5

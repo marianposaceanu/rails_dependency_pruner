@@ -4,6 +4,7 @@ require "fileutils"
 require "json"
 require "open3"
 require "pathname"
+require "tmpdir"
 
 require_relative "../coverage_manifest"
 
@@ -51,29 +52,14 @@ module RailsDependencyPruner
           return [] if request_entries.empty?
           return [] unless defined?(Rails) && Rails.respond_to?(:application) && Rails.application
 
-          require "rack/mock"
+          require "rails_dependency_pruner/runtime/request_workload"
           initialize_rails_app!
-          request = Rack::MockRequest.new(Rails.application)
+          workload = RailsDependencyPruner::Runtime::RequestWorkload.new(Rails.application)
           request_entries.map do |entry|
-            method = entry.fetch("method", "GET").to_s.upcase
-            path = entry.fetch("path")
-            response = request.request(method, path, "HTTP_HOST" => "example.org", "HTTPS" => "on")
-            runtime_snapshot!("after_request:#{method} #{path}")
-            {
-              "method" => method,
-              "path" => path,
-              "status" => response.status,
-              "bytes" => response.body.bytesize,
-              "location" => response["Location"],
-            }.compact
-          rescue => error
-            runtime_snapshot!("after_request_error:#{method} #{path}")
-            {
-              "method" => method,
-              "path" => path,
-              "error" => error.class.name,
-              "message" => error.message,
-            }
+            result = workload.call(entry)
+            phase = result.key?("error") ? "after_request_error" : "after_request"
+            runtime_snapshot!("#{phase}:#{result.fetch("method")} #{result.fetch("path")}")
+            result
           end
         end
 
@@ -84,6 +70,7 @@ module RailsDependencyPruner
         runtime_snapshot!("after_application_load")
         requests = collect_request_runtime(request_entries)
         puts JSON.generate("requests" => requests) unless requests.empty?
+        exit 1 if requests.any? { |request| request["error"] }
       RUBY
 
       INSTALLED_RAILS_ROOTS_SCRIPT = <<~'RUBY'
@@ -106,26 +93,32 @@ module RailsDependencyPruner
 
       def run
         FileUtils.mkdir_p(output_path.dirname)
-        stdout, stderr, status = run_command
-
-        {
-          "status" => status.success? && output_path.file? ? "ok" : "error",
-          "exitstatus" => status.exitstatus,
-          "output_path" => output_path.to_s,
-          "coverage" => coverage_payload,
-          "command" => command_payload,
-          "requests" => request_summary(stdout),
-          "stdout" => stdout,
-          "stderr" => stderr,
-        }.compact
+        Dir.mktmpdir(".pruner-evidence-", output_path.dirname.to_s) do |directory|
+          staging_path = File.join(directory, "runtime.json")
+          stdout, stderr, status = run_command(staging_path)
+          collected = status.success? && File.file?(staging_path)
+          File.rename(staging_path, output_path) if collected
+          {
+            "status" => collected ? "ok" : "error",
+            "exitstatus" => status.exitstatus,
+            "output_path" => output_path.to_s,
+            "coverage" => coverage_payload,
+            "command" => command_payload,
+            "requests" => request_summary(stdout),
+            "stdout" => stdout,
+            "stderr" => stderr,
+          }.compact
+        end
       end
 
       private
-        def run_command
+
+        def run_command(output)
+          env = environment.merge("RAILS_DEPENDENCY_PRUNER_RUNTIME_OUTPUT" => output)
           if command
-            Open3.capture3(environment, command, chdir: app_root.to_s)
+            Open3.capture3(env, command, chdir: app_root.to_s)
           else
-            Open3.capture3(environment, *default_command, chdir: app_root.to_s)
+            Open3.capture3(env, *default_command, chdir: app_root.to_s)
           end
         end
 
@@ -140,7 +133,6 @@ module RailsDependencyPruner
         def environment
           {
             "BUNDLE_GEMFILE" => bundle_gemfile,
-            "RAILS_DEPENDENCY_PRUNER_RUNTIME_OUTPUT" => output_path.to_s,
             "RAILS_DEPENDENCY_PRUNER_RUNTIME_REQUESTS" => runtime_requests_json,
             "RAILS_DEPENDENCY_PRUNER_RAILS_ROOT" => rails_roots_env,
             "RAILS_DEPENDENCY_PRUNER_SNAPSHOTS" => "1",

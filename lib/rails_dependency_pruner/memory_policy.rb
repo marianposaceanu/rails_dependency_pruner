@@ -8,6 +8,11 @@ module RailsDependencyPruner
       baseline
       process_warmup
     ].freeze
+    SAVINGS_METRICS = {
+      "min_allocated_objects_saved" => %w[workload_gc_median allocated_objects],
+      "min_live_objects_saved" => %w[gc_heap_live_slots_median],
+      "min_gc_time_saved_ms" => %w[workload_gc_median gc_time_ms],
+    }.freeze
     LATENCY_GATES = [
       {
         "name" => "first_request",
@@ -120,6 +125,20 @@ module RailsDependencyPruner
           "saved_mib" => saved_kb / 1024.0,
           "saved_percent" => baseline_rss_kb.positive? ? (saved_kb.to_f / baseline_rss_kb) * 100 : 0.0,
         }
+        SAVINGS_METRICS.each do |threshold, path|
+          next unless policy.key?(threshold)
+
+          minimum = number(policy[threshold])
+          before = number(baseline.dig(*path))
+          after = number(candidate.dig(*path))
+          if minimum.nil? || !minimum.finite?
+            errors << "memory policy #{threshold} must be a finite number"
+          elsif before.nil? || after.nil?
+            errors << "memory policy #{threshold} requires #{path.join(".")} in both variants"
+          elsif before - after < minimum
+            errors << "memory policy #{threshold} not met: saved #{before - after}, required #{minimum}"
+          end
+        end
         latency = latency_summary(baseline, candidate)
         summary["latency"] = latency unless latency.empty?
         summary

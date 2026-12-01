@@ -9912,6 +9912,14 @@ class RailsDependencyPrunerTest < Minitest::Test
       assert_operator payload.dig("variants", "baseline", "gc_stat_median", "total_allocated_objects"), :>, 0
       assert_operator payload.dig("variants", "baseline", "gc_total_allocated_objects_median"), :>, 0
       assert_kind_of Hash, payload.dig("variants", "baseline", "rails_loaded_features_by_framework_median")
+      saved = payload.fetch("savings").fetch("shadow")
+      baseline = payload.fetch("variants").fetch("baseline")
+      shadow = payload.fetch("variants").fetch("shadow")
+      assert_equal baseline.fetch("rss_kb_median") - shadow.fetch("rss_kb_median"), saved.fetch("rss_kb")
+      assert_equal baseline.fetch("gc_heap_live_slots_median") - shadow.fetch("gc_heap_live_slots_median"), saved.fetch("live_objects")
+      assert_operator shadow.dig("full_gc_median", "freed_objects"), :>=, 0
+      assert_kind_of Numeric, saved.fetch("allocated_objects")
+      assert_kind_of Numeric, saved.fetch("gc_time_ms")
       assert payload.dig("deltas", "shadow").key?("rss_kb")
       assert payload.dig("deltas", "shadow", "process_memory").key?("rss_kb")
       assert_kind_of Hash, payload.dig("deltas", "shadow", "object_memsize_by_class")
@@ -11503,8 +11511,8 @@ class RailsDependencyPrunerTest < Minitest::Test
       manifest = RailsDependencyPruner::CoverageManifest.load(manifest_path)
       assert_equal(
         [
-          { "method" => "GET", "path" => "/admin" },
-          { "method" => "ANY", "path" => "/health" },
+          { "method" => "GET", "path" => "/admin", "expected_status" => 200 },
+          { "method" => "ANY", "path" => "/health", "expected_status" => 200 },
         ],
         manifest.request_entries,
       )

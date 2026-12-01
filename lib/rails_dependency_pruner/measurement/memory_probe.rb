@@ -40,8 +40,49 @@ module RailsDependencyPruner
         payload
       end
 
+      # Read cumulative counters before the explicit terminal GC to keep its cost
+      # out of workload comparisons. GC.total_time is measured in nanoseconds.
+      def gc_counters
+        stats = GC.stat
+        {
+          "allocated_objects" => stats.fetch(:total_allocated_objects),
+          "collections" => stats.fetch(:count),
+          "major_collections" => stats[:major_gc_count],
+          "minor_collections" => stats[:minor_gc_count],
+          "gc_time_ms" => GC.respond_to?(:total_time) ? GC.total_time / 1_000_000.0 : stats[:time],
+        }.compact
+      end
+
+      def counter_change(before, after)
+        before.to_h { |key, value| [key, (after.fetch(key) - value).round(3)] }
+      end
+
+      def collect_and_snapshot
+        rss_before = rss_kb
+        freed_before = GC.stat(:total_freed_objects)
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        GC.start(full_mark: true, immediate_sweep: true)
+        elapsed_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000
+        reclaimed = GC.stat(:total_freed_objects) - freed_before
+        snapshot.tap do |result|
+          result["full_gc"] = {
+            "freed_objects" => reclaimed,
+            "elapsed_ms" => elapsed_ms.round(3),
+            "rss_change_kb" => result.fetch("rss_kb") - rss_before,
+          }
+        end
+      end
+
       def rss_kb
-        `ps -o rss= -p #{Process.pid}`.to_i
+        # Minimal Linux runtime images often omit procps.
+        if File.readable?("/proc/self/status")
+          line = File.foreach("/proc/self/status").find { |entry| entry.start_with?("VmRSS:") }
+          return Integer(line.split.fetch(1)) if line
+        end
+        value = Integer(IO.popen(["ps", "-o", "rss=", "-p", Process.pid.to_s], &:read).strip, exception: false)
+        raise "Unable to measure process RSS" if value.nil? || value <= 0
+
+        value
       end
 
       def process_memory_snapshot

@@ -8,6 +8,12 @@ require_relative "source_digest"
 
 module RailsDependencyPruner
   class CoverageManifest
+    REQUEST_DESCRIPTION = /
+      \A ([A-Za-z]+) \s+       # HTTP method at the start, followed by whitespace.
+      (\S+)                   # Path, with no embedded whitespace.
+      (?: \s* => \s* (\d{3}) )? # Optional expected status.
+      \z                      # Consume the entire entry.
+    /x.freeze
     WORKLOAD_KEYS = %w[
       boot
       routes
@@ -430,17 +436,22 @@ module RailsDependencyPruner
         {
           "method" => value.fetch("method", "GET").to_s.upcase,
           "path" => path,
-        }
+          "host" => value["host"],
+          "body_contains" => value["body_contains"],
+          "location" => value["location"],
+          "expected_status" => value["expected_status"] && Integer(value["expected_status"]),
+        }.compact
       end
 
       def normalized_request_string(value)
-        match = value.to_s.strip.match(/\A([A-Za-z]+)\s+(\S+)/)
+        match = value.to_s.strip.match(REQUEST_DESCRIPTION)
         return unless match
 
         {
           "method" => match[1].upcase,
           "path" => normalize_request_path(match[2]),
-        }
+          "expected_status" => match[3]&.to_i,
+        }.compact
       end
 
       def normalize_request_path(path)
@@ -539,8 +550,9 @@ module RailsDependencyPruner
       end
 
       def sample_passed?(duration_seconds:, request_count:, min_duration_seconds:, min_request_count:)
-        duration_seconds.to_i >= min_duration_seconds.to_i ||
-          request_count.to_i >= min_request_count.to_i
+        enough_time = min_duration_seconds.positive? && duration_seconds.to_i >= min_duration_seconds
+        enough_requests = min_request_count.positive? && request_count.to_i >= min_request_count
+        enough_time || enough_requests
       end
 
       def deep_stringify(value)
