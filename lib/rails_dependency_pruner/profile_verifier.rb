@@ -4,7 +4,9 @@ require "set"
 require "pathname"
 require "date"
 
+require_relative "source_visitor"
 require_relative "boot_plan"
+require_relative "static/rake_task_visitor"
 require_relative "coverage_manifest"
 require_relative "memory_policy"
 require_relative "runtime_framework_matcher"
@@ -86,7 +88,7 @@ module RailsDependencyPruner
       @usage = usage
       @production = production
       @measurement = measurement
-      @measurements = measurements ? Array(measurements) : Array(measurement)
+      @measurements = measurements || [measurement].compact
     end
 
     def verify
@@ -99,7 +101,9 @@ module RailsDependencyPruner
       if production && profile.payload.dig("evidence", "coverage_manifest_digest").nil?
         errors << "production verify requires a coverage manifest digest"
       end
+      evidence_errors = production ? production_evidence_errors : []
       if production
+        errors.concat(evidence_errors)
         missing_profile_transforms.each do |id|
           errors << "production verify missing registered transform: #{id}"
         end
@@ -182,10 +186,11 @@ module RailsDependencyPruner
 
       {
         "verified" => errors.empty?,
-        "production_allowed" => errors.empty?,
+        "production_allowed" => production && errors.empty?,
         "errors" => errors,
         "warnings" => warnings,
         "production_risks" => {
+          "evidence_errors" => evidence_errors,
           "truncated_runtime_evidence" => truncated_runtime_evidence,
           "unexpected_runtime_events" => unexpected_runtime_events,
           "dynamic_boot_require_matches" => dynamic_boot_require_risks,
@@ -227,6 +232,89 @@ module RailsDependencyPruner
     end
 
     private
+      def production_evidence_errors
+        errors = []
+        errors << "production verify requires a schema 3 profile" unless profile.schema_version == 3
+        errors << "production verify requires a version 2 coverage manifest" unless coverage_manifest&.version == 2
+        if coverage_manifest&.rails_env != "production"
+          errors << "production verify requires rails_env: production in the coverage manifest"
+        end
+        entries = coverage_manifest&.request_entries || []
+        errors << "production verify requires reviewed request entries" if entries.empty?
+        captured_app = runtime_rails_applications.any? do |app|
+          Array(app["middleware"]).any? || Array(app["routes"]).any?
+        end
+        if context.runtime_evidence_paths.empty? || !captured_app
+          errors << "production verify requires runtime evidence from the running Rails app"
+        end
+        policy = profile.payload.fetch("memory_policy", {})
+        saving_metrics = %w[min_total_savings_mib min_total_savings_percent] + MemoryPolicy::SAVINGS_METRICS.keys
+        if saving_metrics.none? { |key| positive_number?(policy[key]) }
+          errors << "production verify requires a positive savings threshold in memory_policy"
+        end
+        if measurement&.fetch("target", nil) == "requests"
+          errors.concat(request_evidence_errors(entries))
+        else
+          errors << "production verify requires a request-target measurement"
+        end
+        errors
+      end
+
+      def positive_number?(value)
+        number = Float(value, exception: false)
+        number && number.finite? && number.positive?
+      end
+
+      def request_evidence_errors(entries)
+        errors = []
+        baseline = profile.payload.dig("memory_policy", "baseline_variant") || "baseline"
+        candidate = memory_policy_candidate_variant
+        complete_candidates = %w[boot_prune canary production all_approved_transforms]
+        if baseline != "baseline" || !complete_candidates.include?(candidate)
+          errors << "production verify requires measurements for baseline and the complete enabled profile"
+        end
+        [baseline, candidate].uniq.each do |variant|
+          runs = measurement.dig("runs", variant)
+          if !runs.is_a?(Array) || runs.empty?
+            errors << "production verify requires raw request runs for #{variant}"
+            next
+          end
+          runs.each_with_index do |run, index|
+            if !run.is_a?(Hash) || run["status"] != "ok"
+              errors << "production verify failed request run #{index + 1} for #{variant}"
+              next
+            end
+            requests = Array(run["requests"])
+            entries.each do |entry|
+              method = entry.fetch("method")
+              method = "GET" if method == "ANY"
+              next if measured_request?(requests, method, entry)
+
+              errors << "production verify missing successful #{method} #{entry['path']} in #{variant} run #{index + 1}"
+            end
+          end
+        end
+        errors
+      end
+
+      def measured_request?(requests, method, entry)
+        matches = requests.select do |request|
+          next false unless request.is_a?(Hash)
+          next false if request.fetch("host", "example.org") != entry.fetch("host", "example.org")
+
+          request["method"] == method && request["path"] == entry["path"]
+        end
+        return false if matches.empty?
+
+        matches.all? do |request|
+          status = request["status"]
+          next false if request["error"] || !status.is_a?(Integer)
+
+          expected = entry["expected_status"]
+          expected ? status == expected : status.between?(200, 399)
+        end
+      end
+
       def validate_profile(errors)
         profile.validate!(context)
       rescue ProfileValidator::ValidationError => error
@@ -1035,10 +1123,7 @@ module RailsDependencyPruner
       end
 
       def app_path_has_ruby_files?(relative_path)
-        root = usage.app_root.join(relative_path)
-        return false unless root.directory?
-
-        Pathname.glob(root.join("**/*.rb").to_s).any?
+        class_files_under(relative_path).any?
       end
 
       def declared_entry_coverage_gaps(workload, declared_entries, covered_entries)
@@ -1055,7 +1140,7 @@ module RailsDependencyPruner
 
       def declared_mailer_actions
         @declared_mailer_actions ||= class_files_under("app/mailers").flat_map do |path|
-          class_name = class_name_in(path)
+          class_name = SourceVisitor.class_name_in(path)
           method_names(path).map { |method_name| class_name ? "#{class_name}##{method_name}" : method_name }
         end.uniq.sort
       end
@@ -1075,7 +1160,7 @@ module RailsDependencyPruner
             name = line[/\bhas_rich_text\s+[:"']?([A-Za-z0-9_]+)/, 1]
             next if name.to_s.empty?
 
-            owner = class_name_near(path, line_number)
+            owner = SourceVisitor.class_name_in(path, line: line_number)
             owner ? "#{owner}##{name}" : "#{relative}:#{name}"
           end
         end.uniq.sort
@@ -1088,42 +1173,34 @@ module RailsDependencyPruner
             name = line[/\bhas_(?:one|many)_attached\s+[:"']?([A-Za-z0-9_]+)/, 1]
             next if name.to_s.empty?
 
-            owner = class_name_near(path, line_number)
+            owner = SourceVisitor.class_name_in(path, line: line_number)
             owner ? "#{owner}##{name}" : "#{relative}:#{name}"
           end
         end.uniq.sort
       end
 
       def declared_rake_tasks
-        @declared_rake_tasks ||= rake_task_files.flat_map { |path| rake_tasks_in(path) }.uniq.sort
+        @declared_rake_tasks ||= begin
+          declarations = rake_task_files.flat_map do |path|
+            Static::RakeTaskVisitor.tasks_in(path, relative_to: usage.app_root)
+          end
+          declarations.map { |task| task.fetch("name") }.uniq.sort
+        end
       end
 
       def class_names_under(relative_path)
-        class_files_under(relative_path).filter_map { |path| class_name_in(path) }.uniq.sort
+        class_files_under(relative_path).filter_map { |path| SourceVisitor.class_name_in(path) }.uniq.sort
       end
 
       def class_files_under(relative_path)
-        root = usage.app_root.join(relative_path)
-        return [] unless root.directory?
-
-        Pathname.glob(root.join("**/*.rb").to_s).select(&:file?).sort
+        component_roots.flat_map { |root| root.glob("#{relative_path}/**/*.rb") }.select(&:file?).sort
       end
 
-      def class_name_in(path)
-        path.readlines.each do |line|
-          match = line.match(/^\s*class\s+([A-Z][A-Za-z0-9_:]*)/)
-          return match[1] if match
-        end
-        nil
+      def component_roots
+        @component_roots ||= [usage.app_root, *SourceDigest.local_component_roots(usage.app_root)]
       end
 
-      def class_name_near(path, line_number)
-        path.readlines.first(line_number).reverse_each do |line|
-          match = line.match(/^\s*class\s+([A-Z][A-Za-z0-9_:]*)/)
-          return match[1] if match
-        end
-        nil
-      end
+
 
       def method_names(path)
         path.readlines.filter_map do |line|
@@ -1142,52 +1219,12 @@ module RailsDependencyPruner
       def rake_task_files
         @rake_task_files ||= (
           [usage.app_root.join("Rakefile")] +
-            Pathname.glob(usage.app_root.join("lib/tasks/**/*.rake").to_s)
+            component_roots.flat_map { |root| root.glob("lib/tasks/**/*.rake") }
         ).select(&:file?).uniq.sort
       end
 
       def rake_task_file_declares_task?(path)
         path.readlines.any? { |line| line.match?(/\A\s*(?:namespace|task)\b/) }
-      end
-
-      def rake_tasks_in(path)
-        namespace_stack = []
-        depth = 0
-
-        path.readlines.filter_map do |line|
-          source = line.strip
-          namespace = rake_namespace_name(source)
-          namespace_stack << { "name" => namespace, "depth" => depth } if namespace
-
-          task_name = rake_task_name(source)
-          task = if task_name
-            if task_name.include?(":") || namespace_stack.empty?
-              task_name
-            else
-              "#{namespace_stack.map { |entry| entry.fetch("name") }.join(":")}:#{task_name}"
-            end
-          end
-
-          depth = rake_depth_after(source, depth)
-          namespace_stack.pop while namespace_stack.any? && namespace_stack.last.fetch("depth") >= depth
-          task
-        end
-      end
-
-      def rake_namespace_name(source)
-        match = source.match(/\A\s*namespace\s+(?::([A-Za-z0-9_]+)|["']([^"']+)["'])/)
-        match && (match[1] || match[2])
-      end
-
-      def rake_task_name(source)
-        match = source.match(/\A\s*task\s+(?::([A-Za-z0-9_]+)|["']([^"']+)["']|([A-Za-z0-9_]+)\s*:)/)
-        match && (match[1] || match[2] || match[3])
-      end
-
-      def rake_depth_after(source, depth)
-        next_depth = depth + source.scan(/\bdo\b/).length
-        next_depth -= 1 if source.match?(/\Aend\b/)
-        [next_depth, 0].max
       end
 
       def mounted_app_request_coverage_gaps
@@ -1230,10 +1267,7 @@ module RailsDependencyPruner
 
       def path_matches(railtie, paths)
         paths.flat_map do |path|
-          root = usage.app_root.join(path)
-          next [] unless root.directory?
-
-          Pathname.glob(root.join("**/*.rb").to_s).sort.map do |file|
+          class_files_under(path).map do |file|
             {
               "railtie" => railtie,
               "kind" => "path",
@@ -1283,7 +1317,7 @@ module RailsDependencyPruner
       end
 
       def static_path_relevant?(path)
-        match = path.to_s.match(%r{\Aconfig/environments/([^/]+)\.rb\z})
+        match = path.to_s.match(%r{(?:\A|/)config/environments/([^/]+)\.rb\z})
         return true unless match
 
         match[1] == context.rails_env.to_s
@@ -1343,9 +1377,9 @@ module RailsDependencyPruner
             target_gap = measurement_target_gap
             gaps << target_gap if target_gap
 
-            expected_profile_id = profile.profile_id
+            expected_profile_id = profile.measurement_candidate_id
             actual_profile_id = measurement_profile_id
-            if expected_profile_id && (actual_profile_id.to_s.empty? || actual_profile_id != expected_profile_id)
+            if expected_profile_id && ![expected_profile_id, profile.profile_id].include?(actual_profile_id)
               gaps << {
                 "requirement" => "measurement.profile_id",
                 "expected" => expected_profile_id,
@@ -1411,9 +1445,9 @@ module RailsDependencyPruner
           gaps << measurement_suite_gap(index, payload, "measurement.target", MEASUREMENT_TARGETS, target.empty? ? nil : target)
         end
 
-        expected_profile_id = profile.profile_id
+        expected_profile_id = profile.measurement_candidate_id
         actual_profile_id = measurement_profile_id(payload)
-        if expected_profile_id && (actual_profile_id.to_s.empty? || actual_profile_id != expected_profile_id)
+        if expected_profile_id && ![expected_profile_id, profile.profile_id].include?(actual_profile_id)
           gaps << measurement_suite_gap(index, payload, "measurement.profile_id", expected_profile_id, actual_profile_id)
         end
 
@@ -1596,7 +1630,7 @@ module RailsDependencyPruner
       end
 
       def boot_critical_path?(path)
-        path.to_s.start_with?("config/") && path.to_s.end_with?(".rb")
+        path.to_s.match?(%r{(?:\A|/)config/.+\.rb\z})
       end
 
       def format_match(match)

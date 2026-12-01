@@ -252,7 +252,37 @@ module RailsDependencyPruner
       CanonicalJson.dump(payload)
     end
 
+    # Approval adds release metadata to an already measured candidate. Rebuild
+    # its original digest so evidence can be checked again after approval.
+    def measurement_candidate_id
+      return profile_id unless payload.dig("safety", "production_allowed") == true
+
+      candidate = payload.merge("safety" => payload.fetch("safety").merge(
+        "production_allowed" => false,
+        "approved_at" => nil,
+        "approved_by" => nil,
+        "verifier_version" => nil,
+        "errors" => [],
+        "warnings" => [],
+      ))
+      candidate["transforms"] = Array(payload["transforms"]).map do |transform|
+        next transform unless transform["id"] == "disable_eager_load"
+
+        transform.reject { |key, _| EAGER_LOAD_MEASUREMENT_FIELDS.include?(key) }
+      end
+      self.class.new(candidate).digest
+    end
+
+    EAGER_LOAD_MEASUREMENT_FIELDS = %w[
+      measurement_target measurement_candidate_variant measured_saving_kb
+      first_request_latency_ms_delta p95_latency_ms_delta p99_latency_ms_delta unexpected_autoloads
+    ].freeze
+
     def approve_production!(approved_by: nil, report: nil, measurement: nil, approved_at: Time.now.utc.iso8601)
+      verified = report && report["verified"] == true && report["production_allowed"] == true
+      if !verified || report.dig("profile", "profile_id") != profile_id
+        raise ArgumentError, "approval requires a passing production verification of the same profile"
+      end
       payload["safety"] ||= {}
       payload["safety"]["production_allowed"] = true
       payload["safety"]["approved_at"] = approved_at

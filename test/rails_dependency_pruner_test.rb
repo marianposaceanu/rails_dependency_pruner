@@ -1460,7 +1460,7 @@ class RailsDependencyPrunerTest < Minitest::Test
 
       payload = JSON.parse(stdout)
       assert_equal true, payload.fetch("verified")
-      assert_equal true, payload.fetch("production_allowed")
+      assert_equal false, payload.fetch("production_allowed")
       assert_empty payload.fetch("errors")
     end
   end
@@ -1657,10 +1657,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stdout + stderr
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "dynamic_boot_require_matches")
     end
   end
@@ -2065,10 +2062,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stdout
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "high_risk_transform_gaps")
     end
   end
@@ -2080,7 +2074,13 @@ class RailsDependencyPrunerTest < Minitest::Test
       coverage_path = File.join(app_root, "config/pruner_coverage.yml")
       FileUtils.mkdir_p(File.dirname(coverage_path))
       File.write(coverage_path, <<~YAML)
-        version: 1
+        version: 2
+        rollback:
+          disable_env_tested: true
+        canary:
+          review_required: false
+          request_count: 10000
+          unexpected_events_count: 0
         rails_env: production
         boot:
           eager_load: false
@@ -2108,6 +2108,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--profile",
         profile_path,
         "--disable-eager-load",
@@ -2150,6 +2152,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurement",
         measurement_path,
         "--approved-by",
@@ -2685,10 +2689,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stderr
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "high_risk_transform_gaps")
     end
   end
@@ -3074,10 +3075,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stdout + stderr
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "high_risk_transform_gaps")
     end
   end
@@ -3309,10 +3307,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stdout + stderr
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "high_risk_transform_gaps")
     end
   end
@@ -3557,10 +3552,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stdout + stderr
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "high_risk_transform_gaps")
     end
   end
@@ -3886,10 +3878,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stderr
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "high_risk_transform_gaps")
     end
   end
@@ -4088,10 +4077,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stderr
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "high_risk_transform_gaps")
     end
   end
@@ -4515,10 +4501,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stdout
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "high_risk_transform_gaps")
     end
   end
@@ -5111,10 +5094,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stderr
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "external_integration_gaps")
     end
   end
@@ -5263,10 +5243,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stderr
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "lazy_gem_direct_usage_gaps")
     end
   end
@@ -5591,10 +5568,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stdout
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "extreme_boot_static_matches")
     end
   end
@@ -5706,10 +5680,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stdout + stderr
-
-      payload = JSON.parse(stdout)
-      assert_equal true, payload.fetch("verified")
+      payload = assert_only_release_evidence_missing(stdout, status)
       assert_empty payload.dig("production_risks", "dynamic_constantization_matches")
     end
   end
@@ -5985,8 +5956,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert verify_status.success?, verify_stderr
-      assert_equal true, JSON.parse(verify_stdout).fetch("verified")
+      assert_only_release_evidence_missing(verify_stdout, verify_status)
 
       File.write(coverage_path, File.read(coverage_path).sub("assets:precompile", "db:migrate"))
       validate_stdout, _validate_stderr, validate_status = Open3.capture3(
@@ -6201,7 +6171,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert approved_status.success?, approved_stderr
+      assert_only_release_evidence_missing(approved_stdout, approved_status)
       assert_empty JSON.parse(approved_stdout).dig("production_risks", "rollback_evidence_gaps")
     end
   end
@@ -6343,7 +6313,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert status.success?, stdout + stderr
+      assert_only_release_evidence_missing(stdout, status)
       assert_empty JSON.parse(stdout).dig("production_risks", "canary_evidence_gaps")
     end
   end
@@ -6517,7 +6487,13 @@ class RailsDependencyPrunerTest < Minitest::Test
       FileUtils.mkdir_p(File.join(app_root, "config"))
       coverage_path = File.join(app_root, "config/pruner_coverage.yml")
       File.write(coverage_path, <<~YAML)
-        version: 1
+        version: 2
+        rollback:
+          disable_env_tested: true
+        canary:
+          review_required: false
+          request_count: 10000
+          unexpected_events_count: 0
         rails_env: production
         boot:
           eager_load: true
@@ -6534,7 +6510,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       YAML
       profile_path = File.join(dir, "profile.json")
 
-      build_profile(profile_path: profile_path, app_root: app_root, coverage_path: coverage_path)
+      build_profile(profile_path: profile_path, app_root: app_root, coverage_path: coverage_path, runtime_evidence_path: ROOT.join("test/fixtures/runtime_evidence.json").to_s)
       profile_id = JSON.parse(File.read(profile_path)).fetch("profile_id")
       coverage_digest = JSON.parse(File.read(profile_path)).dig("evidence", "coverage_manifest_digest")
       weak_measurement_path = File.join(dir, "weak-measurement.json")
@@ -6561,6 +6537,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurement",
         weak_measurement_path,
         "--production",
@@ -6604,6 +6582,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurement",
         missing_context_measurement_path,
         "--production",
@@ -6665,6 +6645,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurement",
         stale_measurement_path,
         "--production",
@@ -6721,6 +6703,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurement",
         incomplete_workloads_measurement_path,
         "--production",
@@ -6778,6 +6762,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurement",
         missing_target_measurement_path,
         "--production",
@@ -6822,6 +6808,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurement",
         incomplete_measurement_path,
         "--production",
@@ -6880,6 +6868,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurement",
         environment_measurement_path,
         "--production",
@@ -6887,10 +6877,7 @@ class RailsDependencyPrunerTest < Minitest::Test
         chdir: ROOT.to_s,
       )
 
-      assert environment_status.success?, environment_stderr
-
-      environment_payload = JSON.parse(environment_stdout)
-      assert_equal true, environment_payload.fetch("verified")
+      environment_payload = assert_only_release_evidence_missing(environment_stdout, environment_status)
       assert_empty environment_payload.dig("production_risks", "measurement_context_gaps")
 
       passing_measurement_path = File.join(dir, "passing-measurement.json")
@@ -6917,6 +6904,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurement",
         passing_measurement_path,
         "--json",
@@ -6939,7 +6928,13 @@ class RailsDependencyPrunerTest < Minitest::Test
       FileUtils.mkdir_p(File.join(app_root, "config"))
       coverage_path = File.join(app_root, "config/pruner_coverage.yml")
       File.write(coverage_path, <<~YAML)
-        version: 1
+        version: 2
+        rollback:
+          disable_env_tested: true
+        canary:
+          review_required: false
+          request_count: 10000
+          unexpected_events_count: 0
         rails_env: production
         boot:
           eager_load: true
@@ -6953,7 +6948,7 @@ class RailsDependencyPrunerTest < Minitest::Test
       YAML
       profile_path = File.join(dir, "profile.json")
 
-      build_profile(profile_path: profile_path, app_root: app_root, coverage_path: coverage_path)
+      build_profile(profile_path: profile_path, app_root: app_root, coverage_path: coverage_path, runtime_evidence_path: ROOT.join("test/fixtures/runtime_evidence.json").to_s)
       profile_payload = JSON.parse(File.read(profile_path))
       profile_id = profile_payload.fetch("profile_id")
       coverage_digest = profile_payload.dig("evidence", "coverage_manifest_digest")
@@ -6998,6 +6993,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurements",
         [stale_environment_measurement_path, request_measurement_path].join(","),
         "--production",
@@ -7034,6 +7031,8 @@ class RailsDependencyPrunerTest < Minitest::Test
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--measurements",
         [environment_measurement_path, request_measurement_path].join(","),
         "--json",
@@ -7058,10 +7057,20 @@ class RailsDependencyPrunerTest < Minitest::Test
       FileUtils.mkdir_p(File.join(app_root, "config"))
       coverage_path = File.join(app_root, "config/pruner_coverage.yml")
       File.write(coverage_path, <<~YAML)
-        version: 1
+        version: 2
+        rollback:
+          disable_env_tested: true
+        canary:
+          review_required: false
+          request_count: 10000
+          unexpected_events_count: 0
         rails_env: production
         boot:
           eager_load: true
+        memory_policy:
+          min_total_savings_mib: 1
+        requests:
+          - GET /health => 200
         routes:
           include: all
       YAML
@@ -7073,12 +7082,12 @@ class RailsDependencyPrunerTest < Minitest::Test
         "plan",
         "--app",
         app_root,
-        "--rails-root",
-        FAKE_RAILS_ROOT.to_s,
         "--frameworks",
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
         "--profile",
         profile_path,
         chdir: ROOT.to_s,
@@ -7094,7 +7103,17 @@ class RailsDependencyPrunerTest < Minitest::Test
       assert_equal [], before.dig("safety", "errors")
       assert_equal [], before.dig("safety", "warnings")
 
-      stdout, stderr, status = Open3.capture3(
+      measurement_path = File.join(dir, "measurement.json")
+      write_measurement_report(
+        path: measurement_path,
+        profile_id: before.fetch("profile_id"),
+        coverage_digest: before.dig("evidence", "coverage_manifest_digest"),
+        baseline_rss_kb: 100_000,
+        candidate_rss_kb: 70_000,
+        request_paths: ["/health"],
+      )
+
+      approve = [
         RUBY,
         ROOT.join("exe/rails-dependency-pruner").to_s,
         "approve",
@@ -7102,18 +7121,29 @@ class RailsDependencyPrunerTest < Minitest::Test
         profile_path,
         "--app",
         app_root,
-        "--rails-root",
-        FAKE_RAILS_ROOT.to_s,
         "--frameworks",
         "actionpack,activerecord",
         "--coverage",
         coverage_path,
+        "--runtime-evidence",
+        ROOT.join("test/fixtures/runtime_evidence.json").to_s,
+        "--measurement",
+        measurement_path,
         "--approved-by",
         "release-owner",
         "--json",
-        chdir: ROOT.to_s,
-      )
+      ]
+      measured = File.read(measurement_path)
+      wrong_method = JSON.parse(measured)
+      wrong_method.fetch("runs").fetch("boot_prune").first.fetch("requests").first["method"] = "POST"
+      File.write(measurement_path, JSON.generate(wrong_method))
+      rejected_stdout, _stderr, rejected_status = Open3.capture3(*approve, chdir: ROOT.to_s)
+      refute rejected_status.success?
+      assert_includes JSON.parse(rejected_stdout).fetch("errors"), "production verify missing successful GET /health in boot_prune run 1"
+      assert_equal before, JSON.parse(File.read(profile_path))
 
+      File.write(measurement_path, measured)
+      stdout, stderr, status = Open3.capture3(*approve, chdir: ROOT.to_s)
       assert status.success?, stderr
 
       payload = JSON.parse(stdout)
@@ -7131,9 +7161,11 @@ class RailsDependencyPrunerTest < Minitest::Test
       assert_equal [], approved.dig("safety", "errors")
       assert_equal [], approved.dig("safety", "warnings")
       refute_equal before.fetch("profile_id"), approved.fetch("profile_id")
+      assert_equal before.fetch("profile_id"), RailsDependencyPruner::Profile.new(approved).measurement_candidate_id
 
       early_stdout, early_stderr, early_status = Open3.capture3(
         {
+          "RAILS_ENV" => "production",
           "RAILS_DEPENDENCY_PRUNER_PROFILE" => profile_path,
           "RAILS_DEPENDENCY_PRUNER_MODE" => "production",
           "RAILS_DEPENDENCY_PRUNER_PROFILE_ID" => approved.fetch("profile_id"),
@@ -7141,10 +7173,11 @@ class RailsDependencyPrunerTest < Minitest::Test
         RUBY,
         "-I#{ROOT.join("lib")}",
         "-e",
-        <<~RUBY
+        <<~RUBY,
           require "rails_dependency_pruner/early_boot"
           puts "production profile accepted"
         RUBY
+        chdir: app_root,
       )
 
       assert early_status.success?, early_stderr
@@ -7860,10 +7893,11 @@ class RailsDependencyPrunerTest < Minitest::Test
         {
           "method" => "GET",
           "path" => "/runtime",
+          "expected_status" => 200,
           "status" => 200,
           "bytes" => 7,
         },
-      ], report.fetch("requests")
+      ], report.fetch("requests").map { |request| request.except("duration_ms") }
 
       runtime = JSON.parse(File.read(output_path))
       phases = runtime.fetch("snapshots").map { |snapshot| snapshot.fetch("phase") }
@@ -11827,6 +11861,18 @@ class RailsDependencyPrunerTest < Minitest::Test
       coverage_path
     end
 
+    # Several fixtures isolate one transform's coverage contract. They should
+    # still pass that contract while release verification rejects missing inputs.
+    def assert_only_release_evidence_missing(stdout, status)
+      report = JSON.parse(stdout)
+      refute status.success?
+      refute report.fetch("production_allowed")
+      missing = report.dig("production_risks", "evidence_errors")
+      refute_empty missing
+      assert_equal missing, report.fetch("errors")
+      report
+    end
+
     def write_identified_measurement_json(path, profile_path, coverage_path, payload)
       profile_payload = JSON.parse(File.read(profile_path))
       coverage_manifest = RailsDependencyPruner::CoverageManifest.load(coverage_path)
@@ -11854,7 +11900,17 @@ class RailsDependencyPrunerTest < Minitest::Test
         end
       end
       add_measurement_feature_defaults(report)
+      add_raw_request_runs(report)
       File.write(path, JSON.pretty_generate(report))
+    end
+
+    def add_raw_request_runs(report)
+      report["runs"] = report.fetch("variants").keys.to_h do |name|
+        requests = Array(report["request_paths"]).map do |path|
+          { "method" => "GET", "path" => path, "status" => 200 }
+        end
+        [name, [{ "status" => "ok", "requests" => requests }]]
+      end
     end
 
     def add_measurement_feature_defaults(report)
@@ -11918,6 +11974,7 @@ class RailsDependencyPrunerTest < Minitest::Test
           "workloads" => coverage_workloads,
         }
       end
+      add_raw_request_runs(report)
       File.write(path, JSON.pretty_generate(report))
     end
 
