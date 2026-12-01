@@ -14,13 +14,19 @@ Project overview, limitations, and benchmark context:
 
 ## install
 
-Bundle the tested gem source with the application. For adjacent checkouts:
+Pin the release in the application's Gemfile so build, measurement and deployment use the same code.
+
+```ruby
+gem "rails_dependency_pruner", github: "marianposaceanu/rails_dependency_pruner", tag: "v0.2.0"
+```
+
+For development with adjacent checkouts, use the local source.
 
 ```ruby
 gem "rails_dependency_pruner", path: "../rails_dependency_pruner"
 ```
 
-Use the same gem revision in build, measurement, and deployment. Run `bundle install`.
+Run `bundle install` and commit the application's lockfile.
 
 ## quick start
 
