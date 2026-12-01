@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Exercise the installed gem against a disposable mp-com-redux archive without network access."""
+import argparse
+import atexit
+import ctypes
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+
+SCRIPT = Path(__file__).resolve()
+REPO = SCRIPT.parents[1]
+PROFILE = "config/rails_dependency_pruner_profile.json"
+COVERAGE = "tmp/coverage.json"
+RUNTIME = "tmp/runtime.json"
+PREFIX = "RAILS_DEPENDENCY_PRUNER_"
+TASKS = ["admin:user:create", "cloudflare_cache:invalidate", "cloudflare_cache:invalidate_all",
+         "private_projects:publish", "test:mutations", "semantic_search:reindex",
+         "sqlite:diagnostics", "sqlite:health", "sqlite:optimize", "sqlite:thresholds", "sqlite:verify_restore"]
+
+
+def sandbox_ps(args):
+    # macOS disallows the setuid /bin/ps in a sandbox. PROC_PIDTASKINFO exposes
+    # the same resident byte count for a same-user process, without elevated privileges.
+    if args[:3] != ["-o", "rss=", "-p"] or len(args) != 4:
+        os.execv("/bin/ps", ["/bin/ps", *args])
+    buf = ctypes.create_string_buffer(96)
+    count = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo(int(args[3]), 4, 0, buf, len(buf))
+    if count < 16:
+        sys.exit("Unable to read resident memory")
+    print(int.from_bytes(buf[8:16], sys.byteorder) // 1024)
+
+
+def coverage(rounds):
+    public = "marianposaceanu.com"
+    routes = [(public, "/up", 200, "OK"), (public, "/", 200, "Archive"),
+              (public, "/home/about", 200, "About Marian"), (public, "/archive", 200, "Dependency pruner sample"),
+              (public, "/articles/pruner-sample", 200, "local article"), (public, "/home", 301, ""),
+              ("cms." + public, "/login", 200, "Admin login"),
+              ("share." + public, "/", 401, "A valid sharing link is required")]
+    entries = [dict(method="GET", host=host, path=path, expected_status=status, body_contains=body)
+               for host, path, status, body in routes]
+    entries[5]["location"] = "https://marianposaceanu.com/"
+    return {"version": 2, "rails_env": "production", "boot": {"eager_load": True},
+            "requests": {"review_required": False, "paths": entries}, "routes": {"review_required": False, "include": "all"},
+            "jobs": {"review_required": False, "classes": ["CloudflareCache::DrainJob", "SemanticSearch::RebuildJob"]},
+            "rake_tasks": {"review_required": False, "tasks": TASKS,
+                           "scope": "Task registration, plus both Cloudflare tasks invoked with the integration disabled."},
+            "canary": {"review_required": False, "request_count": rounds * len(entries) + 3,
+                       "min_request_count": rounds * len(entries) + 3, "unexpected_events_count": 0},
+            "rollback": {"review_required": False, "disable_env_tested": True},
+            "memory_policy": {"min_total_savings_mib": 5, "max_first_request_latency_regression_ms": 150,
+                              "max_warmed_p95_latency_regression_ms": 30, "max_warmed_p99_latency_regression_ms": 50}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", type=Path, help="Local mp-com-redux Git checkout. Only committed HEAD is read.")
+    parser.add_argument("--bundle", default=shutil.which("bundle"), help="Bundler executable for the app's Ruby/gemset")
+    parser.add_argument("--linux-image", help="Local Linux image with this application bundle and sqlite-vec installed")
+    parser.add_argument("--no-warm-active-record", dest="warm_active_record", action="store_false",
+                        help="Measure the same workload with only --disable-eager-load")
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--request-rounds", type=int, default=10)
+    parser.add_argument("--output", type=Path, help="New directory for the isolated application, logs, and reports")
+    args = parser.parse_args()
+    if args.linux_image:
+        sandbox = []
+        if not shutil.which("docker"):
+            parser.error("--linux-image requires Docker")
+    elif sys.platform == "darwin" and shutil.which("sandbox-exec"):
+        sandbox = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]
+    elif sys.platform.startswith("linux") and shutil.which("unshare"):
+        sandbox = ["unshare", "--user", "--map-root-user", "--net"]
+    else:
+        parser.error("network isolation requires macOS sandbox-exec or Linux unshare")
+    if not args.linux_image and not args.bundle:
+        parser.error("pass --bundle for the app's local bundle")
+    if min(args.runs, args.request_rounds) < 1:
+        parser.error("runs and request rounds must be positive")
+    if args.output:
+        root = args.output.resolve()
+        root.mkdir(parents=True, exist_ok=False)
+    else:
+        temp_parent = None
+        if args.linux_image:
+            temp_parent = REPO / "tmp"
+            temp_parent.mkdir(exist_ok=True)
+        root = Path(tempfile.mkdtemp(prefix="mp-pruner-", dir=temp_parent)).resolve()
+    print(f"Artifacts: {root}", flush=True)
+    app = root / "application"
+    app.mkdir()
+    revision = subprocess.check_output(["git", "-C", args.app, "rev-parse", "HEAD"], text=True).strip()
+    with tempfile.TemporaryFile() as archive:
+        subprocess.run(["git", "-C", args.app, "archive", revision], stdout=archive, check=True)
+        archive.seek(0)
+        subprocess.run(["tar", "-xf", "-", "-C", app], stdin=archive, check=True)
+    gem = root / "rails_dependency_pruner"
+    gem.mkdir()
+    for folder in ("lib", "config", "exe"):
+        shutil.copytree(REPO / folder, gem / folder)
+    gemspec = gem / "rails_dependency_pruner.gemspec"
+    shutil.copyfile(REPO / gemspec.name, gemspec)
+    source_digest = hashlib.sha256()
+    for path in sorted(gem.rglob("*")):
+        if path.is_file():
+            source_digest.update(str(path.relative_to(gem)).encode() + b"\0")
+            source_digest.update(hashlib.sha256(path.read_bytes()).digest())
+    bindir = root / "bin"
+    bindir.mkdir()
+    if sys.platform == "darwin" and not args.linux_image:
+        ps = bindir / "ps"
+        command = shlex.join([sys.executable, str(SCRIPT), "--sandbox-ps"])
+        ps.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+        ps.chmod(0o755)
+    safe_env = {key: os.environ[key] for key in ("HOME", "TMPDIR", "GEM_HOME", "GEM_PATH", "LANG") if key in os.environ}
+    safe_env.update(PATH=f"{bindir}:{Path(args.bundle or 'bundle').absolute().parent}:{os.environ['PATH']}",
+                    RAILS_ENV="production", RACK_ENV="production", SECRET_KEY_BASE_DUMMY="1",
+                    PRUNER_WORKLOAD_COVERAGE=COVERAGE)
+    manifest = coverage(args.request_rounds)
+    (app / "tmp").mkdir(exist_ok=True)
+    workload = "tmp/mp_com_redux_workload.rb"
+    shutil.copyfile(REPO / "script/mp_com_redux_workload.rb", app / workload)
+    draft = {**manifest, "canary": {"review_required": True}, "rollback": {"review_required": True}}
+    (app / COVERAGE).write_text(json.dumps(draft, indent=2))
+    (app / "config/database.yml").write_text("production:\n  primary:\n    adapter: sqlite3\n    database: tmp/pruner-primary.sqlite3\n  cache:\n    adapter: sqlite3\n    database: tmp/pruner-cache.sqlite3\n")
+
+    if args.linux_image:
+        # Keep the path gem and executable registration across fresh Ruby processes.
+        # The deploy image's entrypoint prepares its own production DB; skip it.
+        container = subprocess.check_output([
+            "docker", "run", "--pull=never", "--rm", "--detach", "--network", "none",
+            "--entrypoint", "sleep", "--user", "0:0", "--workdir", str(app),
+            "--volume", f"{root}:{root}:rw", "--volume", f"{gem}:{gem}:ro",
+            "--env", "BUNDLE_DEPLOYMENT=0",
+            "--env", "SECRET_KEY_BASE_DUMMY=1", "--env", "RAILS_ENV=production",
+            "--env", "RACK_ENV=production", "--env", f"PRUNER_WORKLOAD_COVERAGE={COVERAGE}",
+            args.linux_image, "infinity"
+        ], text=True).strip()
+        atexit.register(subprocess.run, ["docker", "rm", "-f", container],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def run(name, *cmd, env=None):
+        if args.linux_image:
+            args_env = [arg for key, value in (env or {}).items() for arg in ["--env", f"{key}={value}"]]
+            command = ["docker", "exec", *args_env, container, "env", "-u", "DATABASE_URL", "bundle", *cmd]
+            child_env = None
+        else:
+            command = [*sandbox, str(args.bundle), *cmd]
+            child_env = {**safe_env, **(env or {})}
+        result = subprocess.run(command, cwd=app, env=child_env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        logfile = root / (name + ".log")
+        logfile.write_text(result.stdout)
+        if result.returncode:
+            try:
+                error = json.loads(result.stdout)["errors"]
+            except (ValueError, KeyError):
+                error = result.stdout[-3000:]
+            sys.exit(f"{name} exited {result.returncode}. See {logfile}\n{error}")
+        return result
+
+    def cli(name, *cmd):
+        return run(name, "exec", "rails-dependency-pruner", *cmd)
+
+    def verify_mode(name, mode=None, disabled=False, profile_id=None, rounds=1):
+        env = {"PRUNER_WORKLOAD_ROUNDS": str(rounds)}
+        if mode:
+            env.update({PREFIX+"EARLY": "1", PREFIX+"MODE": mode, PREFIX+"PROFILE": PROFILE,
+                        PREFIX+"EARLY_OUTPUT": str(root / (name + "-events.json"))})
+        if profile_id:
+            env[PREFIX+"PROFILE_ID"] = profile_id
+        if disabled:
+            env[PREFIX+"DISABLE"] = "1"
+        result = run(name, "exec", "ruby", workload, env=env)
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        transformed = mode in ("canary", "production") and not disabled
+        if payload["eager_load"] == transformed:
+            sys.exit(f"{name}: unexpected eager loading state")
+        if payload["request_count"] != len(manifest["requests"]["paths"]) * rounds + 3:
+            sys.exit(f"{name}: incomplete workload")
+        if not transformed and not (payload["cable_engine"] and payload["text_engine"]):
+            sys.exit(f"{name}: original framework loading was not restored")
+        event_file = root / (name + "-events.json")
+        if event_file.is_file() != (bool(mode) and not disabled):
+            sys.exit(f"{name}: unexpected telemetry state")
+        if mode and not disabled:
+            events = json.loads(event_file.read_text())
+            if events["mode"] != mode or events["profile_id"] != profile_id:
+                sys.exit(f"{name}: telemetry is for a different profile or mode")
+            if transformed and events["unexpected_events_count"] != 0:
+                sys.exit(f"{name}: unexpected runtime events")
+        return payload
+
+    print("Installing from the working gem and seeding the isolated database", flush=True)
+    if args.linux_image:
+        run("assets", "exec", "ruby", "bin/rails", "assets:precompile")
+    run("seed", "exec", "ruby", workload, "seed")
+    original = verify_mode("without-pruner")
+    # Offline deploy images omit test/development gems. Register only the new path
+    # source against the existing full release lock before Bundler validates it.
+    spec = run("local-gemspec", "exec", "ruby", "-rbundler", "-e",
+               "puts Bundler::LazySpecification.from_spec(Bundler.load_gemspec(ARGV.fetch(0))).to_lock",
+               str(gemspec)).stdout
+    with (app / "Gemfile").open("a") as gemfile:
+        gemfile.write(f'\ngem "rails_dependency_pruner", path: {json.dumps(str(gem))}\n')
+    lockfile = app / "Gemfile.lock"
+    dependencies = lockfile.read_text().replace("\nDEPENDENCIES\n", "\nDEPENDENCIES\n  rails_dependency_pruner!\n")
+    lockfile.write_text(f"PATH\n  remote: {gem}\n  specs:\n{spec.rstrip()}\n\n{dependencies}")
+    run("bundle-install", "install", "--local")
+    cli("make-shim", "shim", "--app", ".", "--patch", "tmp/shim.patch")
+    if args.linux_image:
+        # git apply atomically replaces boot.rb. A running Colima mount can keep the
+        # unlinked inode cached; validate the real patch separately, then update
+        # boot.rb from inside the container hosting the application.
+        staged = root / "shim-review"
+        (staged / "config").mkdir(parents=True)
+        boot = Path("config/boot.rb")
+        shutil.copyfile(app / boot, staged / boot)
+        subprocess.run(["git", "apply", app / "tmp/shim.patch"], cwd=staged, check=True)
+        subprocess.run(["docker", "exec", "-i", container, "sh", "-c", "cat > config/boot.rb"],
+                       input=(staged / boot).read_bytes(), check=True)
+    else:
+        subprocess.run(["git", "apply", "tmp/shim.patch"], cwd=app, check=True)
+    installed = verify_mode("installed-disabled")
+    cli("runtime", "runtime", "collect", "--app", ".", "--coverage", COVERAGE, "--output", RUNTIME,
+        "--command", f"bundle exec ruby {workload}")
+    def plan(name):
+        warm = ["--warm-active-record"] if args.warm_active_record else []
+        cli(name, "plan", "--app", ".", "--coverage", COVERAGE, "--runtime-evidence", RUNTIME,
+            "--disable-eager-load", *warm, "--profile", PROFILE)
+        return json.loads((app / PROFILE).read_text())["profile_id"]
+
+    print("Checking shadow, pinned canary and rollback before approval", flush=True)
+    draft_id = plan("draft-plan")
+    shadow = verify_mode("shadow", "shadow", profile_id=draft_id)
+    draft_canary = verify_mode("draft-canary", "canary", profile_id=draft_id, rounds=args.request_rounds)
+    draft_rollback = verify_mode("draft-rollback", "production", disabled=True, profile_id=draft_id)
+    manifest["canary"]["request_count"] = draft_canary["request_count"]
+    manifest["canary"]["unexpected_events_count"] = json.loads((root / "draft-canary-events.json").read_text())["unexpected_events_count"]
+    manifest["rollback"]["disable_env_tested"] = draft_rollback["eager_load"]
+    (app / COVERAGE).write_text(json.dumps(manifest, indent=2))
+    pid = plan("plan")
+    modes = {"without_pruner": original, "installed_disabled": installed, "shadow": shadow,
+             "canary": verify_mode("canary", "canary", profile_id=pid, rounds=args.request_rounds),
+             "rollback": verify_mode("rollback", "production", disabled=True, profile_id=pid)}
+    (root / "modes.json").write_text(json.dumps(modes, indent=2))
+    for target in ["environment", "requests"]:
+        options = ["--request-rounds", str(args.request_rounds)] if target == "requests" else []
+        print(f"Measuring {target} with {args.runs} runs per variant", flush=True)
+        cli(target, "measure", "--app", ".", "--target", target, "--runs", str(args.runs), "--coverage", COVERAGE,
+            "--profile", PROFILE, "--variants", "baseline,canary", "--output", f"tmp/{target}.json", *options)
+    cli("approve", "approve", "--app", ".", "--coverage", COVERAGE, "--runtime-evidence", RUNTIME,
+        "--profile", PROFILE, "--measurements", "tmp/environment.json,tmp/requests.json",
+        "--approved-by", "isolated-mp-com-redux-benchmark", "--json")
+    approved = json.loads((app / PROFILE).read_text())
+    if approved["safety"]["production_allowed"] is not True:
+        sys.exit("Verifier did not approve production")
+    cli("approved-requests", "measure", "--app", ".", "--target", "requests", "--runs", str(args.runs),
+        "--request-rounds", str(args.request_rounds), "--coverage", COVERAGE, "--profile", PROFILE,
+        "--variants", "baseline,production", "--output", "tmp/approved-requests.json")
+    samples = {"baseline": [], "production": []}
+    for i in range(args.runs):
+        order = ["baseline", "production"] if i % 2 == 0 else ["production", "baseline"]
+        for variant in order:
+            mode = "production" if variant == "production" else None
+            sample = verify_mode(f"{variant}-{i}", mode, profile_id=approved["profile_id"], rounds=args.request_rounds)
+            samples[variant].append(sample)
+    modes["paired"] = samples
+    modes["production_rollback"] = verify_mode("production-rollback", "production", True, approved["profile_id"])
+    (root / "modes.json").write_text(json.dumps(modes, indent=2))
+    before, after = samples["baseline"], samples["production"]
+    median = statistics.median
+    phase_summary = {}
+    for phase in before[0]["phases"]:
+        values = {}
+        for metric in before[0]["phases"][phase]:
+            left = median(row["phases"][phase][metric] for row in before)
+            right = median(row["phases"][phase][metric] for row in after)
+            values[metric] = {"baseline": left, "production": right, "delta": round(right - left, 3)}
+        phase_summary[phase] = values
+    memory = phase_summary["after_gc"]["rss_kib"]
+    request_report = json.loads((app / "tmp/approved-requests.json").read_text())
+    request_stats = request_report["variants"]
+    request_saved = request_stats["baseline"]["rss_kb_median"] - request_stats["production"]["rss_kb_median"]
+    gate_kib = manifest["memory_policy"]["min_total_savings_mib"] * 1024
+    metrics = {}
+    for name in ("allocated_objects", "gc_time_ms", "collections"):
+        def process_delta(row):
+            phases = row["phases"]
+            return phases["after_gc"][name] - phases["before_boot"][name]
+        left, right = median(map(process_delta, before)), median(map(process_delta, after))
+        metrics[name] = {"baseline": round(left, 3), "production": round(right, 3), "delta": round(right - left, 3)}
+    report = {
+        "app_revision": revision,
+        "gem_source_sha256": source_digest.hexdigest(),
+        "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "environment": approved["environment"],
+        "tool": approved["tool"],
+        "image": args.linux_image,
+        "warm_active_record": args.warm_active_record,
+        "profile_id": approved["profile_id"],
+        "runs": args.runs,
+        "request_rounds": args.request_rounds,
+        "approved_request_savings_kib": request_saved,
+        "approved_request_memory_goal_met": request_saved >= gate_kib,
+        "full_workload_savings_kib": -memory["delta"],
+        "full_workload_memory_goal_met": -memory["delta"] >= gate_kib,
+        "full_workload_gc": metrics,
+        "full_workload_phases": phase_summary,
+    }
+    (root / "run.json").write_text(json.dumps(report, indent=2))
+    print(f"Approved requests saved {request_saved / 1024:.2f} MiB per process.")
+    print(f"Full workload saved {-memory['delta'] / 1024:.2f} MiB per process; minimum goal {gate_kib / 1024:g} MiB.")
+    print(f"Raw samples, phase medians and GC counters: {root / 'run.json'}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--sandbox-ps"]:
+        sandbox_ps(sys.argv[2:])
+    else:
+        main()
