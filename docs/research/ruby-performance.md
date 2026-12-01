@@ -36,6 +36,7 @@ We used the same approved profile in both arms. One extra hook initialized the r
 | Time until workers were ready | 1,010 ms | 1,025 ms |
 | First HTTP request | 12.41 ms | **3.48 ms** |
 | Warm p50 / p95 / p99 | 6.05 / 33.17 / 60.98 ms | 6.43 / 32.86 / 55.94 ms |
+| Timed throughput, eight clients | 739 requests/s | 726 requests/s |
 | PSS before first request | 196.73 MiB | 197.54 MiB |
 | PSS after concurrent traffic | 360.97 MiB | 360.51 MiB |
 
